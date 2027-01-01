@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Attic</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<nav id="nav" aria-label="Views">
+  <button data-view="home">Overview</button>
+  <button data-view="move">Move</button>
+  <button data-view="photos">Photos</button>
+  <button data-view="cleaner">Home folder</button>
+  <button data-view="tidy">Tidy</button>
+  <button data-view="sims">Simulators</button>
+  <button data-view="pack">Pack</button>
+  <button data-view="list">Checklist</button>
+  <button data-view="history">History</button>
+  <span id="scan" role="status"></span>
+  <button id="rescan">Scan again</button>
+  <button id="open-settings" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M10.3 2.8h3.4l.5 2.7 1.9.8 2.3-1.6 2.4 2.4-1.6 2.3.8 1.9 2.7.5v3.4l-2.7.5-.8 1.9 1.6 2.3-2.4 2.4-2.3-1.6-1.9.8-.5 2.7h-3.4l-.5-2.7-1.9-.8-2.3 1.6-2.4-2.4 1.6-2.3-.8-1.9-2.7-.5v-3.4l2.7-.5.8-1.9-1.6-2.3 2.4-2.4 2.3 1.6 1.9-.8z" transform="translate(1.1 .55) scale(.91)"/></svg></button>
+</nav>
+
+<main id="home" class="view" hidden>
+  <div class="page wide">
+    <h1 id="home-h">Your Mac</h1>
+    <p id="home-sub" class="lead"></p>
+    <section id="chart">
+      <svg id="pie" viewBox="-205 -190 410 380" role="group" aria-label="Pie chart of disk use by category"></svg>
+      <table><thead><tr><th>Category</th><th class="n">Size</th><th class="n">Share</th></tr></thead><tbody id="legend"></tbody></table>
+      <div id="inside" aria-live="polite"></div>
+    </section>
+    <section id="progress"></section>
+  </div>
+</main>
+
+<main id="move" class="view" hidden>
+  <section id="mac" aria-labelledby="mac-h">
+    <header>
+      <div class="title"><h1 id="mac-h">This Mac</h1><p id="mac-free"></p></div>
+      <div id="bar" role="img"></div>
+      <div id="tabs" role="tablist" aria-label="Categories"></div>
+      <div id="groups" role="tablist" aria-label="Folders"></div>
+      <div class="tools">
+        <input id="q" type="search" placeholder="Filter" aria-label="Filter by name, place, company or category">
+        <label>Sort <select id="sort"><option value="size">Largest first</option><option value="last">Oldest first</option><option value="name">Name</option></select></label>
+        <label id="by-l">Group by <select id="by"><option value="group">Chip</option><option value="maker">Company</option><option value="genre">Category</option></select></label>
+        <span id="picks"></span>
+      </div>
+    </header>
+    <div id="items" class="scroll"></div>
+    <footer id="mac-foot"></footer>
+  </section>
+  <section id="attic" aria-labelledby="attic-h">
+    <header>
+      <div class="title"><h1 id="attic-h">Attic</h1><button id="change" class="quiet">Add a drive</button></div>
+      <p id="drive"></p>
+      <div id="targets"></div>
+      <input id="aq" type="search" placeholder="Find an item or a file inside one" aria-label="Search the archive">
+    </header>
+    <div id="stored" class="scroll"></div>
+    <footer id="attic-foot"></footer>
+  </section>
+</main>
+
+<main id="photos" class="view" hidden>
+  <div id="ph-top"></div>
+  <div id="ph-main"><aside id="ph-side"></aside><div id="ph-grid" class="scroll"></div></div>
+  <footer id="ph-foot"></footer>
+</main>
+
+<main id="cleaner" class="view" hidden>
+  <div class="scroll"><div class="page">
+    <h1>Home folder</h1>
+    <p class="lead">Hidden folders, caches and leftovers that programs put in your home folder. Keys, sign-ins and shell settings are locked.</p>
+    <div id="cl-tools" class="tools"></div>
+    <div id="cl-body"></div>
+  </div></div>
+  <footer id="cl-foot"></footer>
+</main>
+
+<main id="history" class="view" hidden>
+  <div class="page wide">
+    <h1>History</h1>
+    <p id="hi-lead" class="lead"></p>
+    <div id="hi-body"></div>
+  </div>
+</main>
+
+<main id="tidy" class="view" hidden>
+  <div class="page">
+    <h1>Tidy a folder</h1>
+    <p class="lead">Loose files go into subfolders by what they are about. Folders you already have are used first and left as they are.</p>
+    <div id="tidy-folders" role="radiogroup" aria-label="Folder"></div>
+    <div class="go"><button id="tidy-go" class="primary big"></button><button id="tidy-preview">Preview first</button></div>
+    <p class="note"><label>Sorted by <select id="ai"></select></label> <span id="ai-note"></span></p>
+    <div id="tidy-out" aria-live="polite"></div>
+    <div id="tidy-log"></div>
+  </div>
+</main>
+
+<main id="sims" class="view" hidden>
+  <div class="page">
+    <h1>Simulators</h1>
+    <p class="lead">Keep one iPhone and one iPad on the newest iOS and clear out the rest. Xcode can make a new simulator any time.</p>
+    <div id="sims-body"></div>
+  </div>
+</main>
+
+<main id="pack" class="view" hidden>
+  <div class="page">
+    <h1>Pack a folder</h1>
+    <p class="lead">Turn any folder into one zip or tar file. The packed copy is read back and compared before anything is removed.</p>
+    <div id="pack-body"></div>
+  </div>
+</main>
+
+<main id="list" class="view" hidden>
+  <div class="page wide">
+    <h1>Checklist</h1>
+    <p class="lead">Everything Attic has ever seen on this Mac and where it is now. Items stay listed after they leave.</p>
+    <div class="tools"><input id="lq" type="search" placeholder="Filter by name or place" aria-label="Filter checklist"><span id="lstatus"></span><a class="button" href="/checklist.csv" download>Download as CSV</a></div>
+    <div id="rows"></div>
+  </div>
+</main>
+
+<aside id="job" hidden aria-live="polite"></aside>
+<dialog id="dlg"></dialog>
+<dialog id="big" aria-label="Collection"></dialog>
+<dialog id="prefs" aria-label="Settings"></dialog>
+<div id="tip" hidden></div>
+<div id="toast" role="status"></div>
+<script src="/app.js"></script>
+<script src="/home.js"></script>
+<script src="/photos.js"></script>
+<script src="/sims.js"></script>
+<script src="/cleaner.js"></script>
+<script src="/history.js"></script>
+</body>
+</html>
