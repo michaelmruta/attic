@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connect to Attic</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main class="page pairpage">
+  <h1>Connect to Attic</h1>
+  <p class="lead">Enter the code shown in Attic's settings on your Mac.</p>
+  <form id="f">
+    <label>Code <input id="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" required></label>
+    <label>Name of this device <input id="name" type="text" maxlength="40" required></label>
+    <button class="primary big">Connect</button>
+    <p id="msg" role="alert"></p>
+  </form>
+</main>
+<script src="/pair.js"></script>
+</body>
+</html>

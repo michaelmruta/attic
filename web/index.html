@@ -2,30 +2,26 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Attic</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<nav id="nav" aria-label="Views">
-  <button data-view="home">Overview</button>
-  <button data-view="move">Move</button>
-  <button data-view="photos">Photos</button>
-  <button data-view="cleaner">Home folder</button>
-  <button data-view="tidy">Tidy</button>
-  <button data-view="sims">Simulators</button>
-  <button data-view="pack">Pack</button>
-  <button data-view="list">Checklist</button>
-  <button data-view="history">History</button>
+<nav id="nav" aria-label="Places">
+  <button data-place="home">Home</button>
+  <button data-place="stuff">My stuff</button>
+  <button data-place="clean">Clean up</button>
+  <button data-place="organise">Organise</button>
   <span id="scan" role="status"></span>
-  <button id="rescan">Scan again</button>
+  <button id="find-open" title="Find anything (Command K)"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>Find</button>
   <button id="open-settings" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M10.3 2.8h3.4l.5 2.7 1.9.8 2.3-1.6 2.4 2.4-1.6 2.3.8 1.9 2.7.5v3.4l-2.7.5-.8 1.9 1.6 2.3-2.4 2.4-2.3-1.6-1.9.8-.5 2.7h-3.4l-.5-2.7-1.9-.8-2.3 1.6-2.4-2.4 1.6-2.3-.8-1.9-2.7-.5v-3.4l2.7-.5.8-1.9-1.6-2.3 2.4-2.4 2.3 1.6 1.9-.8z" transform="translate(1.1 .55) scale(.91)"/></svg></button>
 </nav>
-
+<div id="sub" role="tablist" aria-label="Sections" hidden></div>
 <main id="home" class="view" hidden>
   <div class="page wide">
     <h1 id="home-h">Your Mac</h1>
     <p id="home-sub" class="lead"></p>
+    <section id="quick"></section>
     <section id="chart">
       <svg id="pie" viewBox="-205 -190 410 380" role="group" aria-label="Pie chart of disk use by category"></svg>
       <table><thead><tr><th>Category</th><th class="n">Size</th><th class="n">Share</th></tr></thead><tbody id="legend"></tbody></table>
@@ -36,32 +32,32 @@
 </main>
 
 <main id="move" class="view" hidden>
-  <section id="mac" aria-labelledby="mac-h">
-    <header>
-      <div class="title"><h1 id="mac-h">This Mac</h1><p id="mac-free"></p></div>
-      <div id="bar" role="img"></div>
-      <div id="tabs" role="tablist" aria-label="Categories"></div>
-      <div id="groups" role="tablist" aria-label="Folders"></div>
-      <div class="tools">
-        <input id="q" type="search" placeholder="Filter" aria-label="Filter by name, place, company or category">
-        <label>Sort <select id="sort"><option value="size">Largest first</option><option value="last">Oldest first</option><option value="name">Name</option></select></label>
-        <label id="by-l">Group by <select id="by"><option value="group">Chip</option><option value="maker">Company</option><option value="genre">Category</option></select></label>
-        <span id="picks"></span>
-      </div>
-    </header>
-    <div id="items" class="scroll"></div>
-    <footer id="mac-foot"></footer>
-  </section>
-  <section id="attic" aria-labelledby="attic-h">
-    <header>
-      <div class="title"><h1 id="attic-h">Attic</h1><button id="change" class="quiet">Add a drive</button></div>
-      <p id="drive"></p>
-      <div id="targets"></div>
-      <input id="aq" type="search" placeholder="Find an item or a file inside one" aria-label="Search the archive">
-    </header>
-    <div id="stored" class="scroll"></div>
-    <footer id="attic-foot"></footer>
-  </section>
+  <header>
+    <div class="title"><h1>My stuff</h1><p id="mac-free"></p><button id="rescan" class="quiet">Scan again</button></div>
+    <div id="bar" role="img"></div>
+    <div id="drives"></div>
+    <div id="tabs" role="tablist" aria-label="Categories"></div>
+    <div class="tools">
+      <input id="q" type="search" placeholder="Filter by name" aria-label="Filter by name, place, company or category">
+      <div id="places" class="seg" role="radiogroup" aria-label="Where it is"></div>
+      <label>Sort <select id="sort"><option value="size">Largest first</option><option value="last">Oldest first</option><option value="name">Name</option></select></label>
+      <label id="by-l">Group by <select id="by"><option value="group">Chip</option><option value="maker">Company</option><option value="genre">Category</option></select></label>
+      <span id="picks"></span>
+    </div>
+    <div id="groups" role="tablist" aria-label="Folders"></div>
+  </header>
+  <div id="items" class="scroll"></div>
+  <footer id="mac-foot"></footer>
+</main>
+
+<main id="clean" class="view" hidden>
+  <div class="scroll"><div class="page">
+    <h1>Clean up</h1>
+    <p class="lead">Look through the list once, then press the button. Things go to the Trash or to your drive, never straight to nothing.</p>
+    <div id="ez-goal"></div>
+    <div id="ez-body"></div>
+  </div></div>
+  <footer id="ez-foot" class="foot"></footer>
 </main>
 
 <main id="photos" class="view" hidden>
@@ -77,12 +73,12 @@
     <div id="cl-tools" class="tools"></div>
     <div id="cl-body"></div>
   </div></div>
-  <footer id="cl-foot"></footer>
+  <footer id="cl-foot" class="foot"></footer>
 </main>
 
 <main id="history" class="view" hidden>
   <div class="page wide">
-    <h1>History</h1>
+    <h1>What you have done</h1>
     <p id="hi-lead" class="lead"></p>
     <div id="hi-body"></div>
   </div>
@@ -128,7 +124,10 @@
 <aside id="job" hidden aria-live="polite"></aside>
 <dialog id="dlg"></dialog>
 <dialog id="big" aria-label="Collection"></dialog>
+<dialog id="find" aria-label="Find anything"></dialog>
+<dialog id="folder" aria-label="Choose a folder"></dialog>
 <dialog id="prefs" aria-label="Settings"></dialog>
+<div id="menu" role="menu" hidden></div>
 <div id="tip" hidden></div>
 <div id="toast" role="status"></div>
 <script src="/app.js"></script>
@@ -137,5 +136,8 @@
 <script src="/sims.js"></script>
 <script src="/cleaner.js"></script>
 <script src="/history.js"></script>
+<script src="/easy.js"></script>
+<script src="/find.js"></script>
+<script src="/devices.js"></script>
 </body>
 </html>

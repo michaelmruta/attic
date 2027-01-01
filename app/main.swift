@@ -1,8 +1,9 @@
 // The Attic window: starts the local engine and shows its page. All file work happens in engine/.
 import Cocoa
+import UserNotifications
 import WebKit
 
-final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKDownloadDelegate, WKUIDelegate, WKScriptMessageHandler {
+final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKDownloadDelegate, WKUIDelegate, WKScriptMessageHandler, UNUserNotificationCenterDelegate {
     // The page says which appearance was chosen, so the title bar matches it.
     func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
         let names: [String: NSAppearance.Name] = ["light": .aqua, "dark": .darkAqua]
@@ -14,6 +15,12 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKDownlo
     let engine = Process()
     let input = Pipe()      // closing this tells the engine to finish up and quit
     var origin = ""
+    var cookie = ""
+    var stay = true          // keep running in the menu bar when the window is closed
+    var told = ""            // the drive a notification was already shown for
+    var status: NSStatusItem!
+    let info = NSMenuItem(title: "Starting", action: nil, keyEquivalent: "")
+    let session: URLSession = { let c = URLSessionConfiguration.ephemeral; c.httpShouldSetCookies = false; c.timeoutIntervalForRequest = 20; return URLSession(configuration: c) }()
 
     func applicationDidFinishLaunching(_ n: Notification) {
         web = WKWebView(frame: .zero)
@@ -30,8 +37,71 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKDownlo
         window.isReleasedWhenClosed = false
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        makeStatus()
         start()
     }
+
+    // ---- the menu bar icon: room left, what is running, and a way back in
+    func makeStatus() {
+        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        status.button?.image = NSImage(systemSymbolName: "archivebox", accessibilityDescription: "Attic")
+        status.button?.imagePosition = .imageLeading
+        let m = NSMenu()
+        m.addItem(info)
+        m.addItem(.separator())
+        for (t, a) in [("Open Attic", #selector(showWindow)), ("Clean Up…", #selector(openClean)), ("Find…", #selector(openFind))] { m.addItem(withTitle: t, action: a, keyEquivalent: "").target = self }
+        m.addItem(.separator())
+        m.addItem(withTitle: "Quit Attic", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        status.menu = m
+    }
+
+    func refreshStatus() {
+        guard let url = URL(string: origin + "api/brief") else { return }
+        var r = URLRequest(url: url)
+        r.setValue(cookie, forHTTPHeaderField: "Cookie")
+        session.dataTask(with: r) { data, _, _ in
+            let d = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            DispatchQueue.main.async {
+                if let d = d { self.show(d) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + (d?["job"] is String ? 2 : 10)) { self.refreshStatus() }
+            }
+        }.resume()
+    }
+
+    func show(_ d: [String: Any]) {
+        let job = d["job"] as? String, free = d["free"] as? String ?? "", ready = d["ready"] as? Int ?? 0, drive = d["drive"] as? String ?? ""
+        stay = d["stay"] as? Bool ?? true
+        status.button?.title = job.map { " " + ($0.components(separatedBy: " ").last ?? "") } ?? ""
+        info.title = job ?? (ready > 0 ? "\(ready) waiting for \(drive), now connected" : "\(free) free")
+        if ready == 0 { told = "" } else if told != drive {
+            told = drive
+            if !NSApp.isActive { notify("\(drive) is connected", ready == 1 ? "1 item is waiting to move there." : "\(ready) items are waiting to move there.") }
+        }
+    }
+
+    func notify(_ title: String, _ text: String) {
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        center.requestAuthorization(options: [.alert]) { ok, _ in
+            guard ok else { return }
+            let c = UNMutableNotificationContent()
+            c.title = title
+            c.body = text
+            center.add(UNNotificationRequest(identifier: "drive", content: c, trigger: nil))
+        }
+    }
+    func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
+        DispatchQueue.main.async { self.showWindow() }
+        done()
+    }
+
+    @objc func showWindow() {
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    @objc func openClean() { showWindow(); web.evaluateJavaScript("document.querySelector('dialog[open]') || go('clean'); 0") }
+    @objc func openFind() { showWindow(); web.evaluateJavaScript("openFind(); 0") }
+    func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool { showWindow(); return true }
 
     func start() {
         let pythons = ["/usr/bin/python3", "/opt/homebrew/bin/python3", "/usr/local/bin/python3"]
@@ -56,7 +126,9 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKDownlo
             guard let info = try? JSONSerialization.jsonObject(with: buffer[..<end]) as? [String: String], let url = URL(string: info["url"] ?? "") else { return }
             DispatchQueue.main.async {
                 self.origin = "http://127.0.0.1:\(url.port ?? 0)/"
+                self.cookie = "attic=" + (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "t" }?.value ?? "")
                 self.web.load(URLRequest(url: url))
+                self.refreshStatus()
             }
         }
     }
@@ -71,7 +143,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKDownlo
         NSApp.terminate(nil)
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { !stay }
 
     func applicationWillTerminate(_ n: Notification) {
         engine.terminationHandler = nil
@@ -102,6 +174,7 @@ func add(_ title: String, _ entries: [(String, String, String)]) {
     menu.addItem(item)
 }
 add("Attic", [("Settings…", "openSettings:", ","), ("Hide Attic", "hide:", "h"), ("Quit Attic", "terminate:", "q")])
+add("Go", [("Find…", "openFind", "k"), ("Clean Up", "openClean", "")])
 add("Edit", [("Undo", "undo:", "z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")])
 add("Window", [("Minimize", "performMiniaturize:", "m"), ("Close", "performClose:", "w")])
 app.mainMenu = menu

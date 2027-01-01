@@ -104,11 +104,18 @@ def du(path):
         return None
 
 
+trail = threading.local()  # trail.log collects [from, place in the Trash, file number], which is what Undo needs
+
+
 def trash(path):
     """Move to the Trash. Never deletes."""
     if not os.path.lexists(path):
         return
-    code, _, err = run(["/usr/bin/trash", path], timeout=600)
+    number = os.lstat(path).st_ino
+    code, out, err = run(["/usr/bin/trash", "-v", path], timeout=600)
+    where = out.strip().rpartition('" to "')[2].rstrip('"')
+    if not os.path.lexists(path) and isinstance(getattr(trail, "log", None), list) and os.path.lexists(where) and os.lstat(where).st_ino == number:
+        trail.log.append([path, where, number])
     if os.path.lexists(path) and not TEST:
         # Apps owned by the system need Finder, which asks for the admin password.
         script = 'on run argv\ntell application "Finder" to delete (POSIX file (item 1 of argv) as alias)\nend run'

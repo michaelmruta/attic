@@ -4,13 +4,15 @@ A simulator's data goes to the Trash like everything else. An iOS system image c
 Xcode can download it again.
 """
 import concurrent.futures, json, os, re, shutil, time, uuid
-from util import SUPPORT, Problem, clean_name, h, run, trash
+from util import SUPPORT, TEST, Problem, clean_name, h, run, trash
 
 XCRUN = "/usr/bin/xcrun"
 DEVICES = h("Library/Developer/CoreSimulator/Devices")
 
 
 def simctl(*args, timeout=180):
+    if TEST:
+        raise Problem("Simulators belong to the real Mac, so a test home never touches them.")
     code, out, err = run([XCRUN, "simctl"] + list(args), timeout)
     if code:
         raise Problem((err or "Xcode did not answer.").strip().splitlines()[-1][:200])
@@ -33,7 +35,7 @@ def moment(text):
 
 
 def listing():
-    if run(["/usr/bin/xcode-select", "-p"])[0]:
+    if TEST or run(["/usr/bin/xcode-select", "-p"])[0]:
         return {"devices": [], "systems": [], "newest": None, "keep": []}
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         a, b, c = pool.submit(simctl, "list", "devices", "-j"), pool.submit(simctl, "runtime", "list", "-j"), pool.submit(simctl, "list", "devicetypes", "-j")
@@ -95,8 +97,10 @@ def remove_device(job, ident):
     if d["running"]:
         raise Problem("It is running. Shut it down in Simulator, then try again.")
     path = os.path.join(DEVICES, ident)
+    if not os.path.isdir(path):
+        raise Problem("Its data was not found where Xcode keeps it, so nothing was removed.")
     job.stage = "Moving its apps and data to the Trash"
-    if os.path.isdir(path) and d["size"] > 1 << 20:
+    if d["size"] > 1 << 20:
         # simctl deletes for good, so an instant APFS copy goes to the Trash first.
         hold = os.path.join(SUPPORT, "work", "%s, %s %s" % (clean_name(d["name"]), d["os"], uuid.uuid4().hex[:4]))
         os.makedirs(os.path.dirname(hold), exist_ok=True)
@@ -107,7 +111,7 @@ def remove_device(job, ident):
         trash(hold)
         job.freed += d["size"]
     simctl("delete", ident)
-    job.log = {"category": "sims"}
+    job.log = {"category": "sims", "label": "%s, %s" % (d["name"], d["os"])}
 
 
 def remove_system(job, ident):

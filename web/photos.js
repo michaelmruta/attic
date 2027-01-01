@@ -135,7 +135,7 @@ function openSet(s) {
   const why = Object.entries(s.why).map(([k, v]) => k === "date" ? `Date from ${v}` : `${KIND[k] || (k === "nsfw" ? "NSFW" : "Private")} from ${v === "you" ? "you" : v}`).join(". ");
   put("big", el("h2", {}, shortName(s)), el("p", {}, `${setName(s)}. ${span(s)}, ${count(s.count, "file")}, ${size(s.size)}.`), el("p", {class: "note"}, why ? why + "." : ""),
     el("div", {class: showHidden ? "show-hidden" : ""}, shots), more,
-    el("div", {class: "end-row"}, el("button", {onclick: act(() => api("/api/photos/reveal", {id: s.id}))}, "Show in Finder"), el("button", {onclick: () => { $("big").close(); askEdit([s]); }}, "Edit details"), el("button", {class: "primary", onclick: () => $("big").close()}, "Done")));
+    el("div", {class: "end-row"}, el("button", {"data-mac": "", onclick: act(() => api("/api/photos/reveal", {id: s.id}))}, "Show in Finder"), el("button", {onclick: () => { $("big").close(); askEdit([s]); }}, "Edit details"), el("button", {class: "primary", onclick: () => $("big").close()}, "Done")));
   $("big").showModal(); next();
 }
 

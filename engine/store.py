@@ -50,6 +50,22 @@ def current(ident=None):
     return (ident, dest_info(ident)) if ident else (None, None)
 
 
+def label(root):
+    """Disk and path, the way a person says it: /Volumes/Meku/Music/Attic is "Meku / Music"."""
+    parts = [p for p in root.split("/") if p]
+    if parts and parts[-1] == "Attic":
+        parts.pop()
+    if parts[:1] == ["Volumes"]:
+        return " / ".join(parts[1:])
+    home = [p for p in HOME.split("/") if p]
+    return " / ".join(["This Mac"] + (parts[len(home):] if parts[:len(home)] == home else parts))
+
+
+def name_of(ident):
+    known = settings.get("dests", {}).get(ident)
+    return label(known["root"]) if known else "another drive"
+
+
 def set_dest(folder):
     folder = os.path.realpath(folder)
     if not os.path.isdir(folder):
@@ -70,10 +86,8 @@ def set_dest(folder):
         write_json(marker, info)
         with open(os.path.join(root, "How to open these files.txt"), "w") as f:
             f.write(HELP)
-    mount = filesystem(root)[1]
-    name = os.path.basename(mount) if mount.startswith("/Volumes/") else os.path.basename(folder)
     dests = dict(settings.get("dests", {}))
-    dests[info["id"]] = {"root": root, "name": name}
+    dests[info["id"]] = {"root": root, "name": label(root)}
     settings.set(dests=dests, dest=info["id"])
     sync(info["id"], root)
 
@@ -114,7 +128,9 @@ def drop_dest(ident):
     """Stop offering a target. What is stored there, and the record of it, stays."""
     dests = {k: v for k, v in settings.get("dests", {}).items() if k != ident}
     if any(r["dest"] == ident for r in records()):
-        raise Problem("There are archives on %s, so Attic needs to remember it." % settings.get("dests", {}).get(ident, {}).get("name", "it"))
+        raise Problem("There are archives on %s, so Attic needs to remember it." % name_of(ident))
+    if any(p["dest"] == ident for p in read_json(os.path.join(SUPPORT, "sync/pairs.json"), [])):
+        raise Problem("Some items are kept in sync with %s. Switch them to Local first." % name_of(ident))
     settings.set(routes={k: v for k, v in settings.get("routes", {}).items() if v != ident}, dests=dests, dest=settings.get("dest") if settings.get("dest") in dests else next(iter(dests), None))
 
 
@@ -122,7 +138,7 @@ def dest_state(ident=None):
     ident, root = current(ident)
     if not ident:
         return None
-    d = {"id": ident, "name": settings.get("dests", {}).get(ident, {}).get("name", "Backup"), "connected": bool(root)}
+    d = {"id": ident, "name": label(root) if root else name_of(ident), "connected": bool(root)}
     if root:
         d.update(disk(root), path=tilde(root), fs=filesystem(root)[0], same=same_volume(root, HOME))
     return d
@@ -202,7 +218,7 @@ def view():
         out.append({k: r[k] for k in ("id", "item", "name", "category", "group", "bytes", "stored", "files", "created", "mode")})
         out[-1].update(where=tilde(r["members"][0]), onMac=any(os.path.lexists(remap(p, r)) for p in r["members"]),
                        connected=bool(root), current=r["dest"] == settings.get("dest"),
-                       drive=settings.get("dests", {}).get(r["dest"], {}).get("name", "another drive"),
+                       drive=label(root) if root else name_of(r["dest"]),
                        missing=bool(root) and not os.path.lexists(os.path.join(root, r["payload"])))
     return out
 
@@ -220,11 +236,15 @@ def looks_rebuildable(path, name):
     return True
 
 
+def rebuildable_names():
+    wanted = settings.get("ui", {}).get("rebuild")
+    return [n for n in REBUILDABLE if wanted is None or n in wanted]
+
+
 def rebuildable_in(paths):
     """(names safe to leave out, folders found). A name is only safe when every match really is rebuildable,
     because the packing tools skip by name and would also drop, say, a git branch called venv."""
-    wanted = settings.get("ui", {}).get("rebuild")
-    names = [n for n in REBUILDABLE if wanted is None or n in wanted]
+    names = rebuildable_names()
     found, unsafe, stack = [], set(), list(paths)
     while stack:
         d = stack.pop()
@@ -528,7 +548,7 @@ def restore(ident, job):
     root = dest_info(rec["dest"])
     if not root:
         raise Problem("It is stored on %s. Connect that drive first."
-                      % settings.get("dests", {}).get(rec["dest"], {}).get("name", "another drive"))
+                      % name_of(rec["dest"]))
     payload = os.path.normpath(os.path.join(root, rec["payload"]))
     if not payload.startswith(root + "/") or not os.path.lexists(payload):
         raise Problem("The archived file is missing from the drive: %s" % rec["payload"])

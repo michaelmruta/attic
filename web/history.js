@@ -1,9 +1,9 @@
 "use strict";
 /* What was archived, removed and restored: a running graph in Overview, and the dated list in History. */
 let hist = null, didOnly = "";
-const DID = {archived: "Archived", trashed: "Moved to Trash", deleted: "Deleted for good", restored: "Restored", forgotten: "Removed from drive", packed: "Compressed", organised: "Organised"};
+const DID = {archived: "Moved to drive", trashed: "Moved to Trash", deleted: "Deleted for good", restored: "Brought back", synced: "Synced", forgotten: "Deleted from drive", packed: "Compressed", organised: "Organised"};
 const KINDS = {...CATS, home: "Home folder", sims: "Simulators"};
-const BANDS = [["archived", "Archived", "#2f74e0"], ["trashed", "Moved to Trash", "#dd5d33"], ["deleted", "Deleted for good", "#8b55d9"]];
+const BANDS = [["archived", "Moved to drive", "#2f74e0"], ["trashed", "Moved to Trash", "#dd5d33"], ["deleted", "Deleted for good", "#8b55d9"]];
 const byWhat = () => ui?.histBy === "session" ? "session" : "day";
 const clock = t => new Date(t * 1000).toLocaleTimeString(undefined, {hour: "numeric", minute: "2-digit"});
 const stepName = s => byWhat() === "day" ? date(s.start) : `${date(s.start)}, ${clock(s.start)}${s.end - s.start > 59 ? " to " + clock(s.end) : ""}`;
@@ -18,9 +18,9 @@ async function drawProgress() {
 }
 function paintProgress() {
   const steps = (byWhat() === "day" ? hist.days : hist.sessions).filter(s => s.archived || s.trashed || s.deleted || s.restored);
-  const head = el("div", {class: "head"}, el("h2", {}, "Cleaned up over time"), steps.length ? bySwitch(paintProgress) : null, hist.total ? el("button", {onclick: () => { show("history"); remember({view}); }}, "See every item") : null);
-  if (!steps.length) return put("progress", head, el("p", {style: "margin-bottom:0"}, "Nothing yet. The graph starts with the first thing you archive or remove."));
-  put("progress", head, el("p", {}, `${size(hist.cleaned)} since ${date(hist.since)}. Restoring something takes it off the archived part.`),
+  const head = el("div", {class: "head"}, el("h2", {}, "Cleaned up over time"), steps.length ? bySwitch(paintProgress) : null, hist.total ? el("button", {onclick: () => go("history")}, "See every item") : null);
+  if (!steps.length) return put("progress", head, el("p", {style: "margin-bottom:0"}, "Nothing yet. The graph starts with the first thing you move or remove."));
+  put("progress", head, el("p", {}, `${size(hist.cleaned)} since ${date(hist.since)}. Bringing something back takes it off the blue part.`),
     el("div", {class: "totals"}, ["archived", "trashed", "deleted", "restored"].filter(k => hist.totals[k]).map(k => el("div", {}, el("span", {}, DID[k]), el("b", {class: "n"}, size(hist.totals[k].bytes)), el("small", {}, count(hist.totals[k].count, "item"))))),
     areaChart(steps), el("div", {class: "key"}, BANDS.filter(([k]) => hist.totals[k]).map(([, t, c]) => el("span", {}, el("span", {class: "sw", style: `background:${c}`}), t))));
 }
@@ -63,7 +63,7 @@ function areaChart(steps) {
 async function openHistory() { try { hist = await api("/api/history"); drawHistory(); } catch (e) { toast(e.message); } }
 function drawHistory() {
   const t = hist.totals;
-  $("hi-lead").textContent = hist.total ? `${size(hist.cleaned)} cleaned up since ${date(hist.since)}. Space from the Trash comes back once you empty it.` : "Everything you archive, remove or restore is listed here with its date, starting now.";
+  $("hi-lead").textContent = hist.total ? `${size(hist.cleaned)} cleaned up since ${date(hist.since)}. Space from the Trash comes back once you empty it.` : "Everything you move, remove or bring back is listed here with its date, starting now.";
   if (!hist.total) return put("hi-body");
   const rows = hist.entries.filter(e => !didOnly || e.did === didOnly).slice(0, 400), steps = [...byWhat() === "day" ? hist.days : hist.sessions].reverse();
   const sets = steps.map(s => [s, rows.filter(e => e.t >= s.start && e.t <= s.end)]).filter(([, es]) => es.length);
@@ -73,6 +73,6 @@ function drawHistory() {
     bySwitch(drawHistory),
     sets.map(([s, es]) => { const up = s.archived + s.trashed + s.deleted; return [el("h2", {class: "day"}, stepName(s), el("span", {class: "note", style: "font-weight:400"}, [up ? ` ${size(up)} cleaned up` : "", s.restored ? ` ${size(s.restored)} restored` : ""].filter(Boolean).join(","))),
       el("table", {style: "margin:0"}, el("tbody", {}, es.map(e => el("tr", {}, el("td", {style: "width:90px"}, clock(e.t)), el("td", {style: "width:160px"}, DID[e.did] || e.did),
-        el("td", {}, e.name, el("small", {}, [KINDS[e.category], e.drive ? `${e.did === "restored" ? "from" : "on"} ${e.drive}` : "", e.count ? count(e.count, "file") : ""].filter(Boolean).join(", "))), el("td", {class: "n"}, e.bytes ? size(e.bytes) : "")))))]; }),
+        el("td", {}, e.name, el("small", {}, [KINDS[e.category], e.drive ? `${e.did === "restored" ? "from" : "on"} ${e.drive}` : "", e.count ? count(e.count, "file") : ""].filter(Boolean).join(", "))), el("td", {class: "n"}, e.bytes ? size(e.bytes) : "", e.undone ? el("small", {}, "Put back") : e.canUndo && !state.device?.look ? el("button", {class: "mini", onclick: attempt(async () => { await api("/api/putback", {entry: e.u}); toast(`${e.name} is back where it was.`, true); openHistory(); })}, "Undo") : null)))))]; }),
     hist.total > rows.length && !didOnly ? el("p", {class: "empty"}, `Showing the latest ${rows.length} of ${hist.total}.`) : null);
 }

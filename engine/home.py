@@ -222,6 +222,7 @@ class Home:
         self.file = os.path.join(SUPPORT, "home.json")
         saved = read_json(self.file, {})
         self.items = {i["id"]: i for i in saved.get("items", [])}
+        self.away = {}
         self.finished, self.running, self.step, self.error, self.lock = saved.get("finished"), False, "", "", threading.Lock()
 
     def start(self):
@@ -262,10 +263,13 @@ class Home:
         write_json(self.file, {"finished": self.finished, "items": list(self.items.values())})
 
     def refresh(self):
-        gone = [k for k, i in self.items.items() if not os.path.lexists(i["members"][0])]
+        gone = [k for k, i in list(self.items.items()) if not os.path.lexists(i["members"][0])]
         for k in gone:
-            self.items.pop(k)
-        if gone:
+            self.away[k] = self.items.pop(k)
+        back = [k for k, i in list(self.away.items()) if os.path.lexists(i["members"][0])]
+        for k in back:  # undone, or made again
+            self.items[k] = self.away.pop(k)
+        if gone or back:
             self.save()
 
     def view(self):

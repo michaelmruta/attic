@@ -6,6 +6,7 @@
 //   attic-vision cluster <file> <known> <faces>   groups 512-number face prints into people
 import Accelerate
 import AVFoundation
+import CoreImage
 import CoreML
 import Foundation
 import ImageIO
@@ -308,6 +309,14 @@ if args.count == 5, args[1] == "cluster" {
         }
     }
     work.cancelAllOperations()
+} else if args.count == 3, args[1] == "qr", let f = CIFilter(name: "CIQRCodeGenerator") {
+    // One line of 0 and 1 per row, so the page can draw it itself.
+    f.setValue(Data(args[2].utf8), forKey: "inputMessage")
+    f.setValue("M", forKey: "inputCorrectionLevel")
+    let image: CIImage = f.outputImage!, w: Int = Int(image.extent.width), h: Int = Int(image.extent.height)
+    var px: [UInt8] = [UInt8](repeating: 0, count: w * h * 4)
+    CIContext(options: [.workingColorSpace: NSNull()]).render(image, toBitmap: &px, rowBytes: w * 4, bounds: image.extent, format: .RGBA8, colorSpace: nil)
+    for y in 0..<h { var line = ""; for x in 0..<w { line += px[(y * w + x) * 4] < 128 ? "1" : "0" }; print(line) }
 } else {
     FileHandle.standardError.write(Data("attic-vision serve <models> | cluster <file> <known> <faces>\n".utf8)); exit(2)
 }

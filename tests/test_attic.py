@@ -469,7 +469,8 @@ class Simulators(unittest.TestCase):
             if a[0] in ("delete",) or a[:2] == ("runtime", "delete"):
                 return ""
             return json.dumps(self.data if a[:2] == ("list", "devices") else images if a[0] == "runtime" else {"devicetypes": [{"identifier": T + k, "name": v} for k, v in types.items()]})
-        for name, new in (("simctl", simctl), ("run", lambda *a: (0, "", ""))):
+        self.real = sims.simctl
+        for name, new in (("simctl", simctl), ("run", lambda *a: (0, "", "")), ("TEST", False)):
             self.addCleanup(setattr, sims, name, getattr(sims, name))
             setattr(sims, name, new)
 
@@ -481,6 +482,17 @@ class Simulators(unittest.TestCase):
     def test_running_one_is_left_alone(self):
         with self.assertRaises(util.Problem):
             self.sims.remove_device(type("J", (), {"freed": 0})(), "f")
+        self.assertFalse([c for c in self.calls if c[0] == "delete"])
+
+    def test_a_test_home_never_reaches_real_simulators(self):
+        self.sims.TEST = True
+        with self.assertRaises(util.Problem):
+            self.real("delete", "anything")
+        self.assertEqual(self.sims.listing()["devices"], [])
+
+    def test_no_data_folder_means_no_delete(self):
+        with self.assertRaises(util.Problem):
+            self.sims.remove_device(type("J", (), {"freed": 0})(), "a")
         self.assertFalse([c for c in self.calls if c[0] == "delete"])
 
     def test_server_refuses_what_is_kept(self):

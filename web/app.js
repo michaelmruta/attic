@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const CATS = {apps: "Apps", models: "AI models", projects: "Projects", files: "Files", rebuildable: "Rebuildable"};
 const GB = 1024 ** 3, DAY = 86400;
-let state = null, items = [], archive = [], version = 0, cat = "apps", view = "home", listRows = [], listStatus = "all";
+let state = null, items = [], archive = [], pairs = [], version = 0, cat = "apps", view = "home", listRows = [], listStatus = "all";
 let folder = "~/Downloads", plan = null, handled = new Set(), dismissed = new Set(), waiting = null, hits = null, important = false;
 const sel = new Set(), rsel = new Set();
 
@@ -31,7 +31,12 @@ const date = t => new Date(t * 1000).toLocaleDateString(undefined, {day: "numeri
 const count = (n, one, many = one + "s") => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 const sum = (a, f) => a.reduce((t, x) => t + (f(x) || 0), 0);
 
+/* Another device cannot open the Mac's folder picker, so it gets one on the page. */
+const PICKS_FOLDER = {"/api/dest": b => !b.path && !b.use && !b.drop && "path", "/api/route": b => b.folder && !b.path && "path", "/api/look": b => !b.path && !b.id && "path", "/api/roots": b => !b.path && !b.remove && "path",
+  "/api/tidy/plan": b => !b.folder && "folder", "/api/photos/choose": b => !b.path && "path"};
 async function api(path, body) {
+  const key = state?.device && body && PICKS_FOLDER[path]?.(body);
+  if (key) { const chosen = await pickFolder(); if (!chosen) return {}; body = {...body, [key]: chosen}; }
   const r = await fetch(path, body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(d.error || "Attic's engine did not answer. Quit and reopen the app.");
@@ -51,6 +56,7 @@ let ui = null;
 function remember(change) {
   if (!ui) return;
   Object.assign(ui, change);
+  if (state?.device?.look) return;
   return api("/api/ui", change).catch(e => toast(e.message));
 }
 function recall(saved) {
@@ -61,7 +67,8 @@ function recall(saved) {
   if (["maker", "genre"].includes(ui.by)) $("by").value = ui.by;
   for (const c of TABBED) if (typeof ui.groups?.[c] === "string") groupNow[c] = ui.groups[c];
   if (ui.folder) folder = ui.folder;
-  if (["move", "photos", "tidy", "sims", "pack", "list", "cleaner", "history"].includes(ui.view)) show(ui.view);
+  if (WHERE[ui.place]) place = ui.place;
+  show(VIEWS.includes(ui.view) ? ui.view : "home");
 }
 
 /* ---------- Local or External ---------- */
@@ -69,8 +76,8 @@ function recall(saved) {
 function moving() {
   const m = new Map();
   for (const w of state?.waiting || []) for (const i of w.body.ids) m.set(i, {to: "external", wait: w.id, alone: w.count === 1, text: `Waiting for ${w.name}`});
-  for (const j of state?.jobs || []) if (j.state !== "done" && !j.stopping && (j.kind === "archive" || j.kind === "restore"))
-    j.items.forEach((i, n) => { if (n >= j.index) m.set(i, {to: j.kind === "archive" ? "external" : "local", job: j.id, alone: j.items.length === 1, text: j.state === "running" && n === j.index ? "Moving" : "Next in line"}); });
+  for (const j of state?.jobs || []) if (j.state !== "done" && !j.stopping && ["archive", "restore", "sync"].includes(j.kind))
+    j.items.forEach((i, n) => { if (n >= j.index) m.set(i, {to: j.goes?.[n] || (j.kind === "archive" ? "external" : "local"), job: j.id, alone: j.items.length === 1, text: j.state === "running" && n === j.index ? j.kind === "sync" ? "Syncing" : "Moving" : "Next in line"}); });
   return m;
 }
 const destOf = i => state.dests.find(d => d.id === i?.to) || state.dest;
@@ -96,12 +103,30 @@ function askRebuildable(id, name, dest) {
   });
 }
 
+const pairOf = id => pairs.find(p => p.item === id);
+const TWOWAY = ["projects", "files"];
+/** Where an item lives now: local, both or external. Apps and models count as both when a drive has a copy too. */
+function homeOf(id, onMac = true) {
+  const i = items.find(x => x.id === id);
+  if (pairOf(id)) return "both";
+  return !onMac ? "external" : i && !TWOWAY.includes(i.category) && copyOf(id) && !copyOf(id).missing ? "both" : "local";
+}
+
+/** Ask one yes or no question. */
+const confirmBox = (title, text, yes, extra) => new Promise(resolve => {
+  let answer = false;
+  dialog(el("h2", {}, title), el("p", {}, text), extra, el("div", {class: "end-row"}, closeBtn(), el("button", {class: "primary", onclick: () => { answer = true; $("dlg").close(); }}, yes)));
+  $("dlg").addEventListener("close", () => resolve(answer), {once: true});
+});
+
 /** One item's switch. Flipping it starts a checked move; flipping it back before it is done cancels. */
 function placeSwitch(id, name, place, busy) {
-  const now = busy ? busy.to : place, copy = copyOf(id), dest = destOf(items.find(i => i.id === id));
-  // The other side needs its drive. Without it that side is off, and the row says what to connect.
-  const need = busy ? null : place === "external" ? (copy?.connected ? null : copy?.drive) : dest && !dest.connected ? dest.name : null;
-  const lost = !busy && place === "external" && copy?.connected && copy.missing;
+  const item = items.find(i => i.id === id), copy = copyOf(id), pair = pairOf(id), dest = pair ? state.dests.find(d => d.id === pair.dest) : destOf(item), kind = item?.category || copy?.category || pair?.category, two = TWOWAY.includes(kind);
+  const was = homeOf(id, place === "local"), now = busy ? busy.to : was;
+  // Another side may need its drive. Without it that side is off, and the row says what to connect.
+  const lost = !busy && was === "external" && copy?.connected && copy.missing;
+  const need = busy ? null : was === "external" ? (copy?.connected ? null : copy?.drive) : pair ? (pair.connected ? null : pair.drive) : dest && !dest.connected ? dest.name : null;
+  const off = v => v !== now && (!!lost || !!need && !(pair && v === "local" && pair.onMac) && !(was === "both" && !pair && v === "external"));
   const flip = to => attempt(async e => {
     e.preventDefault();
     if (to === now) return;
@@ -110,18 +135,47 @@ function placeSwitch(id, name, place, busy) {
       await api(busy.wait ? "/api/wait" : "/api/cancel", {id: busy.wait || busy.job});
       return toast(`${name} stays where it is.`, true);
     }
-    if (to === "local") {
-      await api("/api/restore", {ids: [copy.id]});
-      return;
+    if (pair) {
+      const keep = el("input", {type: "checkbox"});
+      if (to === "local" && !await confirmBox(`Keep ${name} only on this Mac`, pair.connected ? `Edits made on ${pair.drive} come over first. Then syncing stops and the copy there goes to that drive's Trash.` : `${pair.drive} is not connected, so its copy stays there and syncing stops.`, "Only on this Mac",
+        pair.connected ? el("label", {}, keep, el("span", {}, "Leave the copy on the drive")) : null)) return;
+      if (to === "external" && !await confirmBox(`Keep ${name} only on ${pair.drive}`, "It syncs one last time and is packed and checked there. Then it leaves this Mac and goes to the Trash.", "Move it")) return;
+      return void await api("/api/place", {id, to, keepCopy: keep.checked});
     }
-    if (!dest) { toast("Choose where external things go first."); drawPrefs(); return $("prefs").showModal(); }
-    const skip = items.find(i => i.id === id)?.category === "projects" ? await askRebuildable(id, name, dest) : false;
+    if (was === "external" && (to === "local" || !two)) {
+      await api("/api/restore", {ids: [copy.id]});
+      return toast(two ? `Bringing ${name} back. The drive keeps its copy.` : `Bringing ${name} back. The drive keeps its copy, so it will show as Both.`, true);
+    }
+    if (was === "both" && to === "local") return askForget([copy]);
+    if (!dest && was !== "external") { toast("Choose a drive first."); return void await api("/api/dest", {}); }
+    const skip = kind === "projects" && was !== "external" ? await askRebuildable(id, name, dest) : false;
     if (skip === null) return;
-    const r = await api("/api/archive", {ids: [id], after: "trash", compress: ui.compress || "auto", format: ui.format || "aar", newest: !!copy || !!ui.newest, skipRebuildable: skip, includeSettings: ui.settings ?? true});
-    toast(r.waiting ? `${dest.name} was just disconnected. ${name} will wait for it.` : `Moving ${name} to ${dest.name}. The original goes to the Trash once the copy is checked.`, true);
+    if (to === "both" && two) {
+      await api("/api/place", {id, to, skip});
+      return toast(`${name} will be kept the same on this Mac and ${was === "external" ? copy.drive : dest.name}. If both change, this Mac wins.`, true);
+    }
+    const r = await api("/api/archive", {ids: [id], after: to === "both" ? "keep" : "trash", compress: ui.compress || "auto", format: ui.format || "aar", newest: !!copy || !!ui.newest, skipRebuildable: skip, includeSettings: ui.settings ?? true});
+    toast(r.waiting ? `${dest.name} was just disconnected. ${name} will wait for it.` : to === "both" ? `Copying ${name} to ${dest.name}.` : `Moving ${name} to ${dest.name}. The original goes to the Trash once the copy is checked.`, true);
   });
-  const side = (v, t) => el("button", {role: "radio", "aria-checked": String(now === v), class: busy && now === v ? "going" : "", disabled: now !== v && !!(need || lost), onclick: flip(v)}, t);
-  return el("span", {class: "place"}, el("span", {class: "sides", role: "radiogroup", "aria-label": `Where ${name} is`}, side("local", "Local"), side("external", "External")), busy || need || lost ? el("small", {}, busy ? busy.text : need ? `Connect ${need}` : "Missing from the drive") : null);
+  const HINT = {local: "Only on this Mac", both: two ? "On both, kept the same" : "On this Mac, with a copy on the drive", external: "Only on the drive"};
+  const side = (v, t) => el("button", {role: "radio", "data-side": v, title: HINT[v], "aria-checked": String(now === v), class: busy && now === v ? "going" : "", disabled: off(v), onclick: flip(v)}, t);
+  return el("span", {class: "place"}, el("span", {class: "sides", role: "radiogroup", "aria-label": `Where ${name} is`}, side("local", "Local"), side("both", "Both"), side("external", "External")),
+    busy || need || lost ? el("small", {}, busy ? busy.text : need ? `Connect ${need}` : "Missing from the drive") : null);
+}
+
+/** What a synced item needs the person to know, if anything. */
+function pairNote(p) {
+  const go = (label, more) => el("button", {class: "mini", onclick: attempt(async e => { e.preventDefault(); await api("/api/sync", {id: p.id, ...more}); })}, label);
+  if (!p.onMac) return el("small", {class: "alert"}, `Missing on this Mac. ${p.drive} still has it. `, p.connected ? go("Copy it back", {back: true}) : null);
+  if (p.state === "ask") return el("small", {class: "alert"}, p.note + " ", go("Sync anyway", {force: true}), " ", go("Put them back", {back: true}));
+  if (p.state === "paused" || p.state === "partly") return el("small", {class: "alert"}, p.note + " ", p.connected ? go("Try again") : null);
+  const n = p.conflicts.filter(c => c.when > Date.now() / 1000 - 7 * DAY).length;
+  return el("small", {}, `Synced with ${p.drive}${p.last ? ", " + ago(p.last) : ""}. `, n ? el("button", {class: "mini", onclick: e => { e.preventDefault(); showConflicts(p); }}, `${count(n, "conflict")}, Mac version kept`) : null);
+}
+const ago = t => { const m = (Date.now() / 1000 - t) / 60; return m < 1.5 ? "just now" : m < 60 ? `${Math.round(m)} min ago` : m < 1440 ? count(Math.round(m / 60), "hour") + " ago" : date(t); };
+function showConflicts(p) {
+  dialog(el("h2", {}, "Changed in both places"), el("p", {}, `This Mac's version was kept. The other version is on the drive in Synced/_replaced/${p.name}, and goes to that drive's Trash after 30 days.`),
+    el("ul", {}, p.conflicts.map(c => el("li", {}, el("span", {}, c.path || p.name), el("span", {class: "n"}, ago(c.when))))), el("div", {class: "end-row"}, el("button", {class: "primary", onclick: () => $("dlg").close()}, "Done")));
 }
 
 /* ---------- this Mac ---------- */
@@ -158,6 +212,23 @@ function drawBar() {
 function freed(list) {
   const roots = list.filter(i => i.category === "projects").map(i => i.where + "/");
   return sum(list.filter(i => !(i.category === "rebuildable" && roots.some(r => i.where.startsWith(r)))), recoverable);
+}
+
+/* Everywhere, only here, both, or on a drive. */
+let place = "all";
+const WHERE = {all: "All", local: "Local", both: "Both", external: "External"};
+function drawPlaces() {
+  put("places", Object.entries(WHERE).map(([k, t]) => el("button", {role: "radio", "aria-checked": String(k === place), onclick: () => { place = k; only = null; remember({place}); $("items").scrollTop = 0; drawMac(); }}, t)));
+}
+
+/** The drives in one strip: name, room left, and anything waiting for one. */
+function drawDrives() {
+  if (!state.dests.length) return put("drives", el("div", {class: "setup"}, el("b", {}, "Where should things go?"), state.volumes.map((v, n) => el("button", {class: n ? "" : "primary", onclick: attempt(async () => { await api("/api/dest", {path: v.path}); })}, `${v.name}, ${size(v.free)} free`)),
+    el("button", {onclick: attempt(async () => { await api("/api/dest", {}); })}, "Choose a folder"), state.volumes.length ? null : el("span", {class: "note"}, "Plug in a drive and it appears here.")));
+  put("drives", state.dests.map(t => el("button", {class: "drive" + (t.connected ? "" : " off"), title: t.connected ? t.path : "Not connected", onclick: () => { drawPrefs(); $("prefs").showModal(); }}, el("i", {}), t.name, el("small", {}, t.connected ? `${size(t.free)} free${t.same ? ", same disk as your Mac" : ""}` : "not connected"))),
+    el("button", {class: "quiet", onclick: attempt(async () => { await api("/api/dest", {}); })}, "Add a drive"),
+    state.waiting.map(w => { const on = state.dests.find(x => x.id === w.dest)?.connected; return el("div", {class: "waiting"}, el("span", {}, `${count(w.count, "item")} waiting for ${w.name}`),
+      el("button", {class: "quiet", onclick: attempt(() => api("/api/wait", {id: w.id}))}, "Forget"), on ? el("button", {class: "primary", disabled: !!active(), onclick: attempt(() => api("/api/wait", {id: w.id, start: true}))}, "Move now") : null); }));
 }
 
 function drawTabs() {
@@ -206,7 +277,7 @@ function drawGroups() {
 /** What the current folder tab and search leave in view, before any quick pick. */
 function inScope() {
   const q = $("q").value.trim().toLowerCase(), g = groupShown();
-  return items.filter(i => i.category === cat && (!g || keyOf(i) === g) && (!q || [i.name, i.where, i.maker, i.genre].join(" ").toLowerCase().includes(q)));
+  return items.filter(i => i.category === cat && (!g || keyOf(i) === g) && (!q || [i.name, i.where, i.maker, i.genre].join(" ").toLowerCase().includes(q)) && (place === "all" || place === homeOf(i.id)));
 }
 
 function visible() {
@@ -227,7 +298,7 @@ function toggle(set, ids, on) {
 }
 
 function drawItems() {
-  const list = visible(), groups = new Map(), busy = moving(), away = awayRows(busy);
+  const list = visible(), groups = new Map(), busy = moving(), away = awayRows(busy), inside = insideRows();
   const by = cat === "apps" ? $("by").value : "group";
   $("by-l").hidden = cat !== "apps";
   for (const i of list) {
@@ -235,63 +306,90 @@ function drawItems() {
     (groups.get(g) || groups.set(g, []).get(g)).push(i);
   }
   const order = [...groups].sort((a, b) => sum(b[1], recoverable) - sum(a[1], recoverable));
-  if (!list.length && !away.length) {
+  if (!list.length && !away.length && !inside.length) {
     return put("items", el("p", {class: "empty"}, state.scan.running ? "Still looking. Items appear here as they are found."
-      : $("q").value ? "Nothing here matches that name." : only ? `Nothing left under ${only}. Click it again to see everything.` : "Nothing found in this category."));
+      : $("q").value ? "Nothing here matches that name." : only ? `Nothing left under ${only}. Click it again to see everything.` : place === "external" ? "Nothing of this kind is on a drive yet. Flip an item to External to move it." : place === "both" ? "Nothing of this kind is in both places yet. Flip an item to Both to keep a copy in step." : "Nothing found in this category."));
   }
   put("items", order.flatMap(([g, rows]) => {
     const free = rows.filter(i => !i.locked), all = free.length && free.every(i => sel.has(i.id));
     const box = el("input", {type: "checkbox", checked: !!all, "aria-label": `Pick all in ${g}`, onchange: e => { important = false; toggle(sel, free.map(i => i.id), e.target.checked); drawMac(); }});
     box.indeterminate = !all && free.some(i => sel.has(i.id));
-    return [el("div", {class: "group"}, box, el("span", {}, g || "Other"), el("span", {class: "n"}, `${rows.length}, ${size(sum(rows, recoverable))}`)), ...rows.map(i => row(i, busy.get(i.id)))];
-  }), away);
+    return [el("div", {class: "group"}, box, el("span", {}, g || "Other"), targetOf(g, rows), el("span", {class: "n"}, `${rows.length}, ${size(sum(rows, recoverable))}`)), ...rows.map(i => row(i, busy.get(i.id)))];
+  }), away, inside);
 }
 
-/** Things of this category that now live only on a drive, so they can be switched back from the same list. */
+/** Which drive a folder's things go to. With several drives it can be changed right here. */
+function targetOf(g, rows) {
+  const ds = new Set(rows.map(destOf)), d = [...ds][0];
+  if (!d) return null;
+  const folder = /^[~/]/.test(g) && rows[0].category !== "rebuildable";
+  if (!folder || state.dests.length < 2) return rows[0].category === "rebuildable" ? null : el("span", {class: "goes"}, ds.size > 1 ? "Different drives" : `Drive: ${d.name}`);
+  return el("label", {class: "goes"}, "Drive: ", el("select", {"aria-label": `Drive for ${g}`, onchange: attempt(async e => { await api("/api/route", {key: "folder:" + g, dest: e.target.value || null}); })},
+    ds.size > 1 ? el("option", {value: d.id, selected: true}, "Different drives") : null, state.dests.map(t => el("option", {value: t.id, selected: ds.size === 1 && t === d}, t.name))));
+}
+
+/** Copies on drives, in the same list. By default only what is no longer on this Mac; under External every copy. */
 function awayRows(busy) {
-  const q = $("q").value.trim().toLowerCase(), g = groupShown(), seen = new Set();
-  const list = only ? [] : archive.filter(a => a.category === cat && !a.onMac && (!g || a.group === g) && (!q || (a.name + " " + a.where).toLowerCase().includes(q)) && !seen.has(a.item) && seen.add(a.item));
-  if (!list.length) return [];
-  return [el("div", {class: "group"}, el("span", {}, "External"), el("span", {class: "n"}, `${list.length}, ${size(sum(list, a => a.stored))}`)),
-    ...list.map(a => el("div", {class: "row acts away"}, el("span", {}), el("span", {}, el("b", {}, a.name), el("span", {class: "tag arch"}, a.connected ? `On ${a.drive}` : `On ${a.drive}, not connected`), el("small", {}, `Was in ${a.where}`)),
-      el("span", {class: "end n"}, size(a.stored), el("small", {}, `Moved ${date(a.created)}`)), el("span", {class: "do"}, placeSwitch(a.item, a.name, "external", busy.get(a.item)))))];
+  if (place === "local" || only) return [];
+  const q = $("q").value.trim().toLowerCase(), g = groupShown(), seen = new Set(), fits = a => a.category === cat && (!g || a.group === g) && (!q || (a.name + " " + a.where).toLowerCase().includes(q));
+  const lost = pairs.filter(p => !p.onMac && fits(p)).map(p => el("div", {class: "row acts away"}, el("span", {}), el("span", {}, el("b", {}, p.name), pairNote(p), el("small", {}, p.where)), el("span", {}), el("span", {class: "do"}, placeSwitch(p.item, p.name, "external", busy.get(p.item)))));
+  const list = place === "both" ? [] : archive.filter(a => fits(a) && !pairOf(a.item) && (place === "external" || !a.onMac) && (place === "external" || !seen.has(a.item) && seen.add(a.item)));
+  if (!list.length) return lost;
+  const ids = list.map(a => a.id), all = el("input", {type: "checkbox", checked: ids.every(i => rsel.has(i)), "aria-label": "Pick all on drives", onchange: e => { toggle(rsel, ids, e.target.checked); drawMac(); }});
+  return [...lost, el("div", {class: "group"}, all, el("span", {}, "On a drive"), el("span", {class: "n"}, `${list.length}, ${size(sum(list, a => a.stored))}`)),
+    ...list.map(a => el("label", {class: "row acts away" + (rsel.has(a.id) ? " on" : ""), "data-id": a.id, "data-set": "drive"}, box(a.id),
+      el("span", {}, el("b", {}, a.name), el("span", {class: "tag arch"}, a.connected ? a.drive : `${a.drive}, not connected`), a.missing ? el("span", {class: "tag intel"}, "Missing from the drive") : null, el("small", {}, `From ${a.where}${a.onMac ? ". Also on this Mac" : ""}`)),
+      el("span", {class: "end n"}, size(a.stored), el("small", {}, `${a.onMac ? "Copied" : "Moved"} ${date(a.created)}`)), el("span", {class: "do"}, a.onMac ? null : placeSwitch(a.item, a.name, "external", busy.get(a.item)), more())))];
+}
+const box = id => el("input", {type: "checkbox", checked: rsel.has(id), onchange: e => { toggle(rsel, [id], e.target.checked); drawMac(); }});
+const more = () => el("button", {class: "more", "aria-label": "More actions", "aria-haspopup": "menu"}, "\u22ef");
+
+/** Files found inside packed items while typing in the filter. */
+function insideRows() {
+  const q = $("q").value.trim().toLowerCase();
+  if (place === "local" || hits?.q !== q || !hits.list.length) return [];
+  return [el("div", {class: "group"}, el("span", {}, "Files inside things on a drive"), el("span", {class: "n"}, hits.list.length + (hits.list.length === 200 ? "+" : ""))),
+    ...hits.list.map(h => el("label", {class: "row" + (rsel.has(h.id) ? " on" : "")}, box(h.id), el("span", {}, el("b", {}, h.path.split("/").pop()), el("small", {}, `${h.in}: ${h.path}`)), el("span", {class: "end n"}, size(h.bytes))))];
 }
 
 function row(i, busy) {
   const on = sel.has(i.id), when = i.last ? `${{apps: "Opened", models: "Read"}[i.category] || "Changed"} ${date(i.last)}` : "";
   const less = i.category === "models" && i.frees < i.size * .9;
-  return el("label", {class: "row acts" + (on ? " on" : "") + (i.locked ? " locked" : ""), draggable: i.locked ? null : "true",
-    ondragstart: e => { if (!sel.has(i.id)) { sel.add(i.id); drawFoot(); } e.dataTransfer.setData("text/plain", "mac"); e.dataTransfer.effectAllowed = "copyMove"; }},
+  const pair = pairOf(i.id);
+  return el("label", {class: "row acts" + (on ? " on" : "") + (i.locked ? " locked" : ""), "data-id": i.id, "data-set": "mac"},
     el("input", {type: "checkbox", checked: on, disabled: !!i.locked, onchange: e => {
       important = false; toggle(sel, [i.id], e.target.checked);
       e.target.closest(".row").classList.toggle("on", e.target.checked); drawBar(); drawTabs(); drawGroups(); drawFoot();
     }}),
-    el("span", {}, el("b", {}, i.name), i.tags.map(tagEl), i.archived ? el("span", {class: "tag arch"}, "In the attic since " + date(i.archived)) : "",
+    el("span", {}, el("b", {}, i.name), i.tags.map(tagEl), i.archived && !pair ? el("span", {class: "tag arch"}, `Copy on ${copyOf(i.id)?.drive || "a drive"}`) : "",
       i.maker || i.genre ? el("small", {class: "about"}, [i.maker, i.genre].filter(Boolean).join(", ")) : "",
-      i.why ? el("small", {}, i.why) : "", el("small", {}, [i.detail, i.category === "models" ? "" : i.where].filter(Boolean).join(", "))),
+      i.why ? el("small", {}, i.why) : "", el("small", {}, [i.detail, i.category === "models" ? "" : i.where].filter(Boolean).join(", ")), pair ? pairNote(pair) : null),
     el("span", {class: "end n"}, size(i.size), el("small", {}, less ? `Frees ${size(i.frees)}` : when)),
     el("span", {class: "do"}, i.category !== "rebuildable" && !i.locked ? placeSwitch(i.id, i.name, "local", busy) : null,
-      ["apps", "projects", "files"].includes(i.category) && !i.locked ? el("button", {class: "mini", "aria-label": `Compress ${i.name}`, onclick: e => { e.preventDefault(); i.category === "apps" ? askArchive(i) : askCompress(i); }}, "Compress") : null));
+      i.locked ? null : more()));
 }
 
 function drawFoot() {
-  const c = chosen(), busy = !!active();
+  const c = chosen(), a = archive.filter(x => rsel.has(x.id)), busy = !!active(), ready = a.length && a.every(x => x.connected && !x.missing);
   const canBin = c.length && c.every(i => i.canTrash || i.archived), onlyBin = c.length && c.every(i => i.category === "rebuildable");
-  put("mac-foot", c.length ? [
-    el("span", {class: "sum"}, el("b", {}, `${count(c.length, "item")}, ${size(sum(c, i => i.size))}`), " ", el("button", {class: "quiet", onclick: () => { sel.clear(); important = false; drawMac(); }}, "Clear")),
-    c.length === 1 ? el("button", {onclick: attempt(() => api("/api/reveal", {id: c[0].id}))}, "Show in Finder") : null,
-    el("button", {disabled: !canBin || busy, class: onlyBin ? "primary" : "", title: canBin ? null : "Projects and files need an archived copy before they can go to the Trash", onclick: askTrash}, "Move to Trash"),
-    onlyBin ? null : el("button", {class: "primary", disabled: busy, onclick: askArchive}, "Archive"),
+  const one = state.device?.look;
+  put("mac-foot", c.length || a.length ? [
+    el("span", {class: "sum"}, el("b", {}, `${count(c.length + a.length, "item")}, ${size(sum(c, i => i.size) + sum(a, x => x.stored))}`), " ", el("button", {class: "quiet", onclick: () => { sel.clear(); rsel.clear(); important = false; drawMac(); }}, "Clear")),
+    a.length ? el("button", {disabled: !a.every(x => x.connected) || busy || one, onclick: () => askForget(a)}, c.length ? `Delete ${count(a.length, "copy", "copies")}` : "Delete from drive") : null,
+    a.length ? el("button", {class: c.length ? "" : "primary", disabled: !ready || busy || one, onclick: () => restore(a)}, c.length ? `Bring back ${a.length}` : "Bring back to this Mac") : null,
+    c.length ? el("button", {disabled: !canBin || busy || one, class: onlyBin ? "primary" : "", title: canBin ? null : "Projects and files need a copy on a drive before they can go to the Trash", onclick: askTrash}, "Move to Trash") : null,
+    c.length && !onlyBin ? el("button", {class: "primary", disabled: busy || one, onclick: askArchive}, "Move to drive") : null,
   ] : [
-    el("span", {class: "sum"}, "Tick items to archive, or drag them to the attic."),
+    el("span", {class: "sum"}, "Flip a switch to move one item, or tick several."),
     el("button", {onclick: pickImportant, disabled: !items.length}, "Pick everything important"),
   ]);
 }
 
 function pickImportant() {
-  const list = items.filter(i => i.important && !i.archived && !i.locked);
-  if (!list.length) return toast("Everything important already has a copy in the attic.", true);
+  const list = items.filter(i => i.important && !i.archived && !i.locked && !pairOf(i.id));
+  if (!list.length) return toast("Everything important already has a copy on a drive.", true);
   sel.clear(); toggle(sel, list.map(i => i.id), true); important = true; only = null;
+  place = "all";
   for (const c of TABBED) groupNow[c] = "";
   if (!list.some(i => i.category === cat)) cat = list[0].category;
   drawMac();
@@ -299,7 +397,8 @@ function pickImportant() {
 
 function drawMac() {
   if (!state) return;
-  drawBar(); drawTabs(); drawGroups();
+  drawBar(); drawDrives(); drawPlaces(); drawTabs(); drawGroups();
+  $("picks").hidden = place === "external";
   const scope = inScope();
   put("picks", PICKS[cat].map(([label, test]) => {
     const list = scope.filter(i => !i.locked && test(i));
@@ -319,62 +418,6 @@ function drawMac() {
   drawItems(); drawFoot();
 }
 
-/* ---------- the attic ---------- */
-function drawAttic() {
-  const d = state.dest;
-  $("change").hidden = !d;
-  $("aq").hidden = !archive.length;
-  if (!d) { put("targets"); $("drive").textContent = ""; put("attic-foot"); return drawSetup(); }
-  const many = state.dests.length > 1;
-  put("targets", many ? el("select", {"aria-label": "Archive to", onchange: attempt(async e => { await api("/api/dest", {use: e.target.value}); await load(); })},
-    state.dests.map(t => el("option", {value: t.id, selected: t.id === d.id}, t.connected ? `${t.name}, ${size(t.free)} free` : `${t.name}, not connected`))) : null,
-    state.waiting.map(w => { const t = state.dests.find(x => x.id === w.dest); return el("div", {class: "waiting"}, el("span", {}, `${count(w.count, "item")} waiting for ${w.name}`, el("small", {}, t?.connected ? "It is connected now." : "Plug it in to continue.")),
-      el("button", {class: "quiet", onclick: attempt(() => api("/api/wait", {id: w.id}))}, "Forget"),
-      t?.connected ? el("button", {class: "primary", disabled: !!active(), onclick: attempt(() => api("/api/wait", {id: w.id, start: true}))}, "Archive now") : null); }));
-  $("drive").textContent = d.connected ? `${d.name}, ${size(d.free)} free${d.same ? ". This is the same disk as your Mac." : ""}` : `${d.name} is not connected. You can still browse what is on it.`;
-  const q = $("aq").value.trim().toLowerCase();
-  const list = archive.filter(a => !q || (a.name + " " + a.where).toLowerCase().includes(q));
-  const out = [];
-  if (!archive.length) out.push(el("p", {class: "empty"}, "Nothing stored yet. Tick items on the left and choose Archive, or drag them here."));
-  for (const c in CATS) {
-    const rows = list.filter(a => a.category === c);
-    if (rows.length) out.push(el("div", {class: "group"}, el("span", {}, CATS[c]), el("span", {class: "n"}, `${rows.length}, ${size(sum(rows, a => a.stored))}`)), ...rows.map(stored));
-  }
-  if (q && hits && hits.q === q && hits.list.length) {
-    out.push(el("div", {class: "group"}, el("span", {}, "Files inside archives"), el("span", {class: "n"}, hits.list.length + (hits.list.length === 200 ? "+" : ""))),
-      ...hits.list.map(h => el("label", {class: "row"}, box(h.id), el("span", {}, el("b", {}, h.path.split("/").pop()), el("small", {}, `${h.in}: ${h.path}`)), el("span", {class: "end n"}, size(h.bytes)))));
-  } else if (q && !list.length) out.push(el("p", {class: "empty"}, "No item or file with that name in the attic."));
-  put("stored", out);
-  drawAtticFoot();
-}
-const box = id => el("input", {type: "checkbox", checked: rsel.has(id), onchange: e => { toggle(rsel, [id], e.target.checked); drawAttic(); }});
-
-function stored(a) {
-  const where = !a.connected ? "On " + a.drive : a.missing ? "Missing from the drive" : a.onMac ? "Also on Mac" : "";
-  return el("label", {class: "row" + (rsel.has(a.id) ? " on" : ""), draggable: "true",
-    ondragstart: e => { rsel.add(a.id); drawAtticFoot(); e.dataTransfer.setData("text/plain", "attic"); e.dataTransfer.effectAllowed = "copyMove"; }},
-    box(a.id), el("span", {}, el("b", {}, a.name), where ? el("span", {class: "tag"}, where) : "", el("small", {}, `${date(a.created)}, ${count(a.files, "file")}`), el("small", {}, a.where)),
-    el("span", {class: "end n"}, size(a.stored), a.stored < a.bytes * .97 ? el("small", {}, "was " + size(a.bytes)) : ""));
-}
-
-function drawAtticFoot() {
-  const c = archive.filter(a => rsel.has(a.id)), busy = !!active(), ready = c.length && c.every(a => a.connected && !a.missing);
-  put("attic-foot", c.length ? [
-    el("span", {class: "sum"}, el("b", {}, count(c.length, "item"))),
-    c.length === 1 && ready ? el("button", {class: "quiet", onclick: attempt(() => api("/api/reveal", {archive: c[0].id}))}, "Show in Finder") : null,
-    el("button", {disabled: !c.every(a => a.connected) || busy, onclick: () => askForget(c)}, "Remove"),
-    el("button", {class: "primary", disabled: !ready || busy, onclick: () => restore(c)}, "Restore to Mac"),
-  ] : archive.length ? [el("span", {class: "sum"}, "Tick items to restore, or drag them to your Mac.")] : []);
-}
-
-function drawSetup() {
-  const use = path => attempt(async () => { await api("/api/dest", path ? {path} : {}); await load(true); });
-  put("stored", el("div", {class: "setup"}, el("h2", {}, "Where should archives go?"),
-    el("p", {}, state.volumes.length ? "Pick a drive. Attic makes one folder on it and leaves the rest alone." : "Plug in an external drive and it will appear here. A folder works too, such as one on a network drive."),
-    state.volumes.map((v, n) => el("button", {class: n ? "" : "primary", onclick: use(v.path)}, v.name, el("small", {}, `${size(v.free)} free of ${size(v.total)}`))),
-    el("button", {onclick: use()}, "Choose a folder", el("small", {}, "On a drive, a network share or this Mac"))));
-}
-
 /* ---------- dialogs ---------- */
 function dialog(...kids) {
   put("dlg", kids);
@@ -387,9 +430,9 @@ const check = (id, on, title, text) => el("label", {}, el("input", {type: "check
 
 function askArchive(one) {
   one = one?.id ? one : null;  // from one row's button, or everything ticked
-  const all = one ? [one] : chosen(), c = all.filter(i => i.category !== "rebuildable");
-  if (!state.dest) return toast("Choose where archives go first, on the right.");
-  if (!c.length) return;
+  const all = one ? [one] : chosen(), c = all.filter(i => i.category !== "rebuildable" && !pairOf(i.id)), synced = all.filter(i => pairOf(i.id)).length;
+  if (!state.dest) return toast("Choose a drive first, at the top of My stuff.");
+  if (!c.length) return toast("These are kept in sync already. Use their switch to change that.");
   // Each item goes to the drive set for its folder or type, unless one is picked here.
   const split = new Map();
   for (const i of c) { const d = destOf(i); (split.get(d) || split.set(d, []).get(d)).push(i); }
@@ -397,19 +440,20 @@ function askArchive(one) {
   const off = own ? [...split.keys()].filter(d => !d.connected) : to.connected ? [] : [to];
   const keep = important && !one || ui.after === "keep";
   const n = count(c.length, "item"), has = k => c.some(i => i.category === k);
-  dialog(el("h2", {}, own ? `Archive ${n} to ${split.size} drives` : `Archive ${n} to ${to.name}`),
+  dialog(el("h2", {}, own ? `Move ${n} to ${split.size} drives` : `Move ${n} to ${to.name}`),
     el("p", {}, `${size(sum(c, i => i.size))} before compression${!own && to.connected ? `, ${size(to.free)} free there` : ""}.`),
     own ? el("ul", {}, [...split].map(([d, l]) => el("li", {}, el("span", {}, `${count(l.length, "item")} to ${d.name}${d.connected ? "" : " (not connected)"}`), el("span", {class: "n"}, size(sum(l, i => i.size)))))) : null,
-    state.dests.length > 1 ? el("label", {class: "to"}, "Archive to", el("select", {onchange: e => { askArchive.to = e.target.value; $("dlg").close(); askArchive(one); }},
+    state.dests.length > 1 ? el("label", {class: "to"}, "Move to", el("select", {onchange: e => { askArchive.to = e.target.value; $("dlg").close(); askArchive(one); }},
       el("option", {value: "", selected: !picked}, own ? "Each item's own drive" : `${[...split.keys()].map(d => d.name).join(", ")} (set in Settings)`),
       state.dests.map(t => el("option", {value: t.id, selected: t.id === picked?.id}, t.connected ? t.name : `${t.name} (not connected)`)))) : null,
-    off.length ? el("p", {class: "warn"}, `${off.map(d => d.name).join(" and ")} ${off.length === 1 ? "is" : "are"} not connected. Those items will wait, and nothing of them moves until you plug it in and press Archive now.`) : null,
-    all.length > c.length ? el("p", {class: "warn"}, `${count(all.length - c.length, "rebuildable item")} will be left out. Those can go to the Trash instead.`) : null,
+    off.length ? el("p", {class: "warn"}, `${off.map(d => d.name).join(" and ")} ${off.length === 1 ? "is" : "are"} not connected. Those items will wait, and nothing of them moves until you plug it in and press Move now.`) : null,
+    synced ? el("p", {class: "warn"}, `${count(synced, "synced item")} will be left as is.`) : null,
+    all.length > c.length + synced ? el("p", {class: "warn"}, `${count(all.length - c.length - synced, "rebuildable item")} will be left out. Those can go to the Trash instead.`) : null,
     to.same ? el("p", {class: "warn"}, "This folder is on the same disk as your Mac. You only gain what compression saves, and it will not survive a disk failure. An external drive is better.") : null,
     listOf(c, i => i.size),
     el("fieldset", {}, el("legend", {}, "When a copy has been checked"),
       radio("after", "trash", !keep, "Move the original to the Trash", "Space comes back when you empty the Trash."),
-      radio("after", "keep", keep, "Leave the original on this Mac", "A backup only. Frees no space.")),
+      radio("after", "keep", keep, "Only copy it", "The original stays. Frees no space.")),
     el("fieldset", {}, el("legend", {}, "Packing"),
       el("label", {}, el("select", {id: "compress"}, el("option", {value: "auto", selected: ui.compress === "auto"}, "Compress apps and projects"), el("option", {value: "always", selected: ui.compress === "always"}, "Compress everything"), el("option", {value: "never", selected: ui.compress === "never"}, "Do not compress")),
         has("projects") || has("files") ? formatSelect("format", ui.format || "aar", true) : null),
@@ -430,14 +474,14 @@ function askArchive(one) {
       if (r.waiting) toast(`Saved. Some items will wait for ${off.map(d => d.name).join(" and ") || to.name}.`, true);
       if (!one) { sel.clear(); important = false; }
       drawMac();
-    })}, own || to.connected ? `Archive ${n}` : `Wait for ${to.name}`)));
+    })}, own || to.connected ? `Move ${n}` : `Wait for ${to.name}`)));
 }
 
 /* One project, folder or file, straight from its row. */
 function askCompress(i) {
   const mine = destOf(i), dest = mine?.connected, to = dest && ui.packTo === "attic" ? "attic" : "here";
   const note = el("small", {}, "Looking for node_modules and others"), skip = el("input", {type: "checkbox", checked: ui.packSkip ?? true, disabled: true}), go = el("button", {class: "primary", disabled: !!active()}, "Compress");
-  const where = el("select", {"aria-label": "Save to"}, el("option", {value: "here", selected: to === "here"}, "Next to the original"), el("option", {value: "attic", selected: to === "attic", disabled: !dest}, dest ? `Attic on ${mine.name}` : "Attic (not connected)"));
+  const where = el("select", {"aria-label": "Save to"}, el("option", {value: "here", selected: to === "here"}, "Next to the original"), el("option", {value: "attic", selected: to === "attic", disabled: !dest}, dest ? mine.name : "Your drive (not connected)"));
   const remove = el("input", {type: "checkbox", checked: ui.packRemove ?? false});
   let out = 0;
   go.onclick = attempt(async () => {
@@ -476,6 +520,7 @@ const formatSelect = (id, now, apple, change) => el("select", {id, "aria-label":
 const routePick = (key, again) => el("select", {"aria-label": `Target for ${key.replace("folder:", "")}`, onchange: e => { const dest = e.target.value || null; again(() => api("/api/route", {key, dest}))(); }},
   el("option", {value: "", selected: !state.routes[key]}, key.startsWith("folder:") ? "Remove this rule" : `Preferred${state.dest ? ` (${state.dest.name})` : ""}`),
   state.dests.map(t => el("option", {value: t.id, selected: state.routes[key] === t.id}, t.connected ? t.name : `${t.name} (not connected)`)));
+let advanced = false;
 function drawPrefs() {
   const d = state.dest, set = k => e => remember({[k]: e.target.type === "checkbox" ? e.target.checked : e.target.value});
   const pickOne = (label, k, now, options) => el("label", {class: "pair"}, el("span", {}, label), el("select", {onchange: set(k)}, options.map(([v, t]) => el("option", {value: v, selected: v === now}, t))));
@@ -484,23 +529,26 @@ function drawPrefs() {
   const again = fn => attempt(async () => { await fn(); state = await api("/api/state"); drawPrefs(); });
   const top = $("prefs").querySelector(".body")?.scrollTop || 0;
   put("prefs", el("div", {class: "body"}, el("h2", {}, "Settings"),
-    el("section", {}, el("h3", {}, "Target drives and folders"), el("p", {}, "Where archives go. Add as many as you like; they do not all have to be connected. The ticked one is used unless you pick another."),
+    el("section", {}, el("h3", {}, "Target drives and folders"), el("p", {}, "Where your things go. Add as many as you like; they do not all have to be connected. The ticked one is used unless you pick another."),
       state.dests.map(t => el("div", {class: "pair"}, el("label", {style: "flex:1"}, el("input", {type: "radio", name: "dest", checked: t.id === d?.id, onchange: again(() => api("/api/dest", {use: t.id}))}),
         el("span", {}, t.name, el("small", {}, t.connected ? `${t.path}, ${size(t.free)} free` : "Not connected"))), el("button", {class: "quiet", onclick: again(() => api("/api/dest", {drop: t.id}))}, "Remove"))),
       el("div", {class: "pair"}, el("button", {class: state.dests.length ? "" : "primary", onclick: again(() => api("/api/dest", {}))}, state.dests.length ? "Add another" : "Choose a drive or folder"),
-        d?.connected ? el("button", {onclick: attempt(() => api("/api/reveal", {dest: true}))}, "Show in Finder") : null)),
+        d?.connected ? el("button", {"data-mac": "", onclick: attempt(() => api("/api/reveal", {dest: true}))}, "Show in Finder") : null)),
     state.dests.length ? el("section", {}, el("h3", {}, "Which drive for what"), el("p", {}, "Give a type or a folder its own target. A folder's choice wins over its type's. Everything else goes to the ticked target above."),
       Object.entries({apps: "Apps", models: "AI models", projects: "Projects", files: "Files", home: "Home folder"}).map(([k, t]) => el("label", {class: "pair"}, el("span", {}, t), routePick(k, again))),
       Object.keys(state.routes).filter(k => k.startsWith("folder:")).sort().map(k => el("div", {class: "pair"}, el("span", {}, k.slice(7)), routePick(k, again))),
       el("button", {onclick: again(() => api("/api/route", {folder: true, dest: d?.id || state.dests[0].id}))}, "Add a folder")) : null,
+    devicesSection(),
     el("section", {}, el("h3", {}, "Appearance"), el("div", {class: "seg", role: "radiogroup", "aria-label": "Appearance"}, [["system", "Match my Mac"], ["light", "Light"], ["dark", "Dark"]].map(([v, t]) =>
-      el("button", {role: "radio", "aria-checked": String((ui.theme || "system") === v), onclick: () => { remember({theme: v}); paint(); drawPrefs(); }}, t)))),
-    el("section", {}, el("h3", {}, "Archiving"), el("p", {}, "What the Archive box starts with. You can still change it each time."),
+      el("button", {role: "radio", "aria-checked": String((ui.theme || "system") === v), onclick: () => { remember({theme: v}); paint(); drawPrefs(); }}, t))),
+      state.device ? null : tick("stay", ui.stay ?? true, "Stay in the menu bar when the window is closed", "Keeps syncing, and keeps your other devices connected.")),
+    el("details", {open: advanced, ontoggle: e => { advanced = e.target.open; }}, el("summary", {}, "More options"),
+    el("section", {}, el("h3", {}, "Moving to a drive"), el("p", {}, "What the box starts with. You can still change it each time."),
       pickOne("Original, once its copy is checked", "after", ui.after || "trash", [["trash", "Move to the Trash"], ["keep", "Leave on this Mac"]]),
       pickOne("Compression", "compress", ui.compress || "auto", [["auto", "Apps and projects"], ["always", "Everything"], ["never", "None"]]),
       el("label", {class: "pair"}, el("span", {}, "Format for projects and folders"), formatSelect("pref-format", ui.format || "aar", true, set("format"))),
       tick("skip", ui.skip ?? false, "Leave out rebuildable folders", "Projects are stored without node_modules and the others ticked below."),
-      tick("newest", ui.newest ?? false, "Keep only the newest copy", "Archiving something again moves its older copy to the drive's Trash."),
+      tick("newest", ui.newest ?? false, "Keep only the newest copy", "Moving something again sends its older copy to the drive's Trash."),
       tick("settings", ui.settings ?? true, "Include app settings", "Each app's settings are stored with it.")),
     el("section", {}, el("h3", {}, "Rebuildable folders"), el("p", {}, "Left out or removed when you ask for it. A folder that only shares one of these names is kept."),
       el("div", {class: "checks"}, state.rebuildable.map(n => el("label", {}, el("input", {type: "checkbox", checked: names.includes(n), onchange: e => {
@@ -512,12 +560,13 @@ function drawPrefs() {
       state.roots.map(r => el("div", {class: "pair"}, el("span", {}, r), el("button", {onclick: again(() => api("/api/roots", {remove: r}))}, "Remove"))),
       el("button", {onclick: again(() => api("/api/roots", {}))}, "Add a folder")),
     el("section", {}, el("h3", {}, "AI"), el("p", {}, aiNote()),
-      el("label", {class: "pair"}, el("span", {}, "Tidy and Photos use"), el("select", {onchange: e => { const model = e.target.value; again(() => api("/api/model", {model}))(); }}, aiOptions())))),
+      el("label", {class: "pair"}, el("span", {}, "Tidy and Photos use"), el("select", {onchange: e => { const model = e.target.value; again(() => api("/api/model", {model}))(); }}, aiOptions()))),
+      state.device ? null : el("section", {}, el("h3", {}, "Access to your files"), el("p", {}, "For a complete scan, turn on Attic under Full Disk Access."), el("button", {onclick: attempt(() => api("/api/access", {}))}, "Open System Settings")))),
     el("div", {class: "end-row"}, el("button", {class: "primary", onclick: () => $("prefs").close()}, "Done")));
   $("prefs").querySelector(".body").scrollTop = top;
 }
-$("open-settings").onclick = () => { if (!ui) return; drawPrefs(); $("prefs").showModal(); };
-$("prefs").addEventListener("close", () => { drawMac(); drawAttic(); if (view === "pack") openPack(); });
+$("open-settings").onclick = () => { if (!ui) return; drawPrefs(); $("prefs").showModal(); loadDevices(); };
+$("prefs").addEventListener("close", () => { drawMac(); if (view === "pack") openPack(); });
 
 /* ---------- pack a folder ---------- */
 let look = null, looking = false;
@@ -567,7 +616,7 @@ function askTrash() {
   const c = chosen(), n = count(c.length, "item"), lone = c.filter(i => !i.archived && i.category !== "rebuildable").length;
   dialog(el("h2", {}, `Move ${n} to the Trash`),
     el("p", {}, `Frees about ${size(freed(c))} once you empty the Trash. Until then you can put things back.`),
-    lone ? el("p", {class: "warn"}, `${count(lone, "of these has", "of these have")} no copy in the attic. You would need to download or install again.`) : null,
+    lone ? el("p", {class: "warn"}, `${count(lone, "of these has", "of these have")} no copy on a drive. You would need to download or install again.`) : null,
     listOf(c, recoverable),
     el("div", {class: "end-row"}, closeBtn(), el("button", {class: "primary", onclick: attempt(async () => {
       $("dlg").close();
@@ -578,8 +627,8 @@ function askTrash() {
 
 function askForget(c) {
   const only = c.filter(a => !a.onMac);
-  dialog(el("h2", {}, `Remove ${count(c.length, "item")} from the attic`),
-    el("p", {}, "The archived copies move to the drive's Trash."),
+  dialog(el("h2", {}, `Remove ${count(c.length, "item")} from ${c[0].drive}`),
+    el("p", {}, "The copies move to that drive's Trash."),
     only.length ? el("p", {class: "warn"}, `${only.length === 1 ? only[0].name + " is" : only.length + " of these are"} no longer on this Mac. This may be the only copy.`) : null,
     listOf(c, a => a.stored),
     el("div", {class: "end-row"}, closeBtn(), el("button", {class: "primary", onclick: attempt(async () => {
@@ -589,14 +638,14 @@ function askForget(c) {
     })}, "Remove")));
 }
 
-const restore = attempt(async c => { await api("/api/restore", {ids: c.map(a => a.id)}); rsel.clear(); drawAttic(); });
+const restore = attempt(async c => { await api("/api/restore", {ids: c.map(a => a.id)}); rsel.clear(); drawMac(); });
 
 /* ---------- running work ---------- */
-const active = () => state?.jobs.find(j => j.state !== "done" && j.kind !== "plan");
-const DONE = {archive: "Archived", restore: "Restored", trash: "Moved to the Trash", forget: "Removed from the attic", sort: "Photos sorted", unsort: "Photos put back", dupes: "Duplicates moved to the Trash", sims: "Simulators removed", home: "Moved to the Trash", pack: "Packed", clear: "Rebuildable folders moved to the Trash"};
+const active = () => state?.jobs.find(j => j.state !== "done" && j.kind !== "plan" && !j.quiet);
+const DONE = {archive: "Moved to the drive", clean: "Cleaned up", sync: "Synced", restore: "Brought back", trash: "Moved to the Trash", forget: "Deleted from the drive", sort: "Photos sorted", unsort: "Photos put back", dupes: "Duplicates moved to the Trash", sims: "Simulators removed", home: "Moved to the Trash", pack: "Packed", clear: "Rebuildable folders moved to the Trash"};
 
 function drawJob() {
-  const ended = [...state.jobs].reverse().filter(x => x.state === "done" && x.kind !== "plan" && !dismissed.has(x.id));
+  const ended = [...state.jobs].reverse().filter(x => x.state === "done" && x.kind !== "plan" && !x.quiet && !dismissed.has(x.id));
   const j = active() || ended.find(x => x.errors.length) || ended[0];  // a problem is never hidden behind a later success
   $("job").hidden = !j;
   if (!j) return;
@@ -604,8 +653,9 @@ function drawJob() {
   put("job", el("div", {class: "top"},
     el("div", {}, done ? el("b", {}, j.done ? `${DONE[j.kind]}: ${count(j.done, "item")}` : j.errors.length && j.errors.every(e => e.text.startsWith("Stopped")) ? "Stopped" : j.errors.length ? "Finished with a problem" : "Nothing was changed") : el("b", {}, `${j.label}: ${j.current}`),
       el("small", {}, done ? (j.kind === "pack" && j.result ? `${j.result.label}, ${size(j.result.after)} from ${size(j.result.before)}. ` : "") + (j.freed ? `Empty the Trash to get about ${size(j.freed)} back.` : "") : `${j.stage}. Item ${j.index + 1} of ${j.total}.`)),
-    done && j.kind === "pack" && j.result ? el("button", {onclick: attempt(() => api("/api/reveal", {job: j.id}))}, "Show in Finder") : null,
-    done && j.freed ? el("button", {onclick: attempt(() => api("/api/reveal", {trash: true}))}, "Open Trash") : null,
+    done && j.kind === "pack" && j.result ? el("button", {"data-mac": "", onclick: attempt(() => api("/api/reveal", {job: j.id}))}, "Show in Finder") : null,
+    done && j.undo && !state.device?.look ? el("button", {class: "undo", onclick: attempt(async () => { const r = await api("/api/putback", {job: j.id}); dismissed.add(j.id); toast(`${count(r.back, "item")} put back.${r.left.length ? " Not put back: " + r.left.join("; ") + "." : ""}${j.kind === "archive" ? " The copy on the drive stays." : ""}`, true); })}, "Undo") : null,
+    done && j.freed ? el("button", {"data-mac": "", onclick: attempt(() => api("/api/reveal", {trash: true}))}, "Open Trash") : null,
     done ? el("button", {onclick: () => { dismissed.add(j.id); drawJob(); }}, "Close") : el("button", {onclick: attempt(() => api("/api/cancel", {id: j.id}))}, "Stop")),
     done ? null : el("div", {class: "track" + (j.kind === "restore" ? " back" : ""), role: "progressbar", "aria-valuenow": Math.round(j.progress * 100), "aria-valuemin": "0", "aria-valuemax": "100"}, el("i", {style: `width:${j.progress * 100}%`})),
     j.errors.length ? el("ul", {}, j.errors.map(e => el("li", {}, el("b", {}, e.name + ". "), e.text))) : null);
@@ -677,7 +727,7 @@ function checkPlan() {
 }
 
 /* ---------- checklist ---------- */
-const STATUS = {all: "All", mac: "Local", both: "Local with a copy", archived: "External", gone: "Gone, no copy"};
+const STATUS = {all: "All", mac: "Local", both: "Both", archived: "External", gone: "Gone, no copy"};
 async function loadList() { listRows = (await api("/api/checklist")).rows; drawList(); }
 function drawList() {
   const q = $("lq").value.trim().toLowerCase();
@@ -696,11 +746,12 @@ function drawList() {
 /* ---------- keeping up to date ---------- */
 async function load(force) {
   const d = await api("/api/items");
-  items = d.items; archive = d.archive; version = d.version;
+  items = d.items; archive = d.archive; pairs = d.pairs; version = d.version;
   const ids = new Set(items.map(i => i.id)), a = new Set(archive.map(x => x.id));
   for (const i of sel) if (!ids.has(i)) sel.delete(i);
   for (const i of rsel) if (!a.has(i)) rsel.delete(i);
-  drawMac(); drawAttic();
+  drawMac();
+  if (view === "clean") openEasy();
   if (view === "home") openHome();
   if (view === "list") await loadList();
   if (view === "history") await openHistory();
@@ -716,13 +767,13 @@ async function poll() {
     state = await api("/api/state");
     $("scan").textContent = state.scan.running ? state.scan.step : state.scan.errors[0] || (state.scan.finished ? `Scanned ${date(state.scan.finished)}` : "");
     $("rescan").disabled = state.scan.running;
-    if (!ui) recall(state.ui);
+    if (!ui) { recall(state.ui); firstRun(); }
     const drive = JSON.stringify([state.dest?.id, state.dests.map(t => t.connected), state.waiting.length, state.volumes.map(v => v.path), !!active()]);
     if (!before || state.version !== version || drive !== last) await load();
     last = drive;
     const now = JSON.stringify([...moving()]);
     if (now !== lastMoving) { lastMoving = now; drawItems(); if (view === "list") drawList(); }
-    drawJob(); checkPlan();
+    drawJob(); checkPlan(); offerWaiting();
     if (view === "tidy") drawTidy();
     if (packing && !active()) { packing = false; look = null; lookAt(ui.packFolder, true); }
   } catch (e) {
@@ -734,10 +785,18 @@ async function poll() {
   again = false;
 }
 
+const PLACES = {home: [["home", "Overview"], ["history", "What you have done"], ["list", "Checklist"]], stuff: [["move", "My stuff"]], clean: [["clean", "Safe to remove"], ["cleaner", "Home folder"], ["sims", "Simulators"]],
+  organise: [["photos", "Photos"], ["tidy", "Tidy a folder"], ["pack", "Pack a folder"]]};
+const VIEWS = Object.values(PLACES).flat().map(p => p[0]), lastIn = {};
 function show(v) {
   view = v;
-  for (const m of ["home", "move", "photos", "tidy", "sims", "pack", "list", "cleaner", "history"]) $(m).hidden = m !== v;
-  document.querySelectorAll("[data-view]").forEach(b => b.dataset.view === v ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"));
+  for (const m of VIEWS) $(m).hidden = m !== v;
+  const [group, subs] = Object.entries(PLACES).find(([, l]) => l.some(p => p[0] === v));
+  lastIn[group] = v;
+  document.querySelectorAll("[data-place]").forEach(b => b.dataset.place === group ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"));
+  $("sub").hidden = subs.length < 2;
+  put("sub", subs.map(([k, t]) => el("button", {role: "tab", "aria-selected": String(k === v), "data-view": k, onclick: () => go(k)}, t)));
+  if (v === "clean") openEasy();
   if (v === "tidy" && state) drawTidy();
   if (v === "pack") openPack();
   if (v === "home" && state) openHome();
@@ -747,30 +806,20 @@ function show(v) {
   if (v === "history") openHistory();
   if (v === "list") loadList().catch(e => toast(e.message));
 }
-document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => { show(b.dataset.view); remember({view}); });
-for (const [id, from, act] of [["attic", "mac", askArchive], ["mac", "attic", () => restore(archive.filter(a => rsel.has(a.id)))]]) {
-  const s = $(id);
-  let from_ = null;
-  document.addEventListener("dragstart", e => { from_ = e.target.closest?.("#mac") ? "mac" : "attic"; });
-  s.addEventListener("dragover", e => { if (from_ === from) { e.preventDefault(); s.classList.add("drop"); } });
-  s.addEventListener("dragleave", e => { if (!s.contains(e.relatedTarget)) s.classList.remove("drop"); });
-  s.addEventListener("drop", e => { e.preventDefault(); s.classList.remove("drop"); if (from_ === from) { drawMac(); drawAttic(); if (!active()) act(); } });
-}
+const go = v => { show(v); remember({view: v}); };
+document.querySelectorAll("[data-place]").forEach(b => b.onclick = () => go(view !== PLACES[b.dataset.place][0][0] && lastIn[b.dataset.place] === view ? PLACES[b.dataset.place][0][0] : lastIn[b.dataset.place] || PLACES[b.dataset.place][0][0]));
 $("rescan").onclick = attempt(() => api("/api/scan", {}));
-$("change").onclick = attempt(async () => { await api("/api/dest", {}); await load(); });
-$("q").oninput = drawMac;
+let searchTimer;
+$("q").oninput = () => {
+  drawMac();
+  clearTimeout(searchTimer);
+  const q = $("q").value.trim().toLowerCase();
+  if (q.length > 1 && archive.length) searchTimer = setTimeout(async () => { try { hits = {q, list: (await api("/api/search?q=" + encodeURIComponent(q))).hits}; drawItems(); } catch { /* the item list still works */ } }, 250);
+};
 $("by").onchange = () => { remember({by: $("by").value}); $("items").scrollTop = 0; drawItems(); };
 $("sort").onchange = () => { remember({sort: $("sort").value}); drawItems(); };
-let searchTimer;
-$("aq").oninput = () => {
-  drawAttic();
-  clearTimeout(searchTimer);
-  const q = $("aq").value.trim().toLowerCase();
-  if (q.length > 1) searchTimer = setTimeout(async () => { try { hits = {q, list: (await api("/api/search?q=" + encodeURIComponent(q))).hits}; drawAttic(); } catch { /* the item list still works */ } }, 250);
-};
 $("lq").oninput = drawList;
 $("tidy-go").onclick = () => startTidy(true);
 $("tidy-preview").onclick = () => startTidy(false);
 $("ai").onchange = attempt(async e => { await api("/api/model", {model: e.target.value}); });
-$("home").hidden = false;
 window.addEventListener("load", poll);

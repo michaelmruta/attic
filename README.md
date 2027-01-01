@@ -26,6 +26,7 @@ If any step fails, the original stays where it was. Attic never deletes your fil
 
     Attic/
       Apps/  AI Models/  Projects/  Files/
+      Synced/            folders kept the same as on the Mac
       Inventory.csv      what is stored and where it came from
       _catalog/          lets Attic restore, also on another Mac
 
@@ -39,11 +40,43 @@ Folders are stored as `.aar` files, which Finder opens without Attic, or as ordi
 - **Tidy:** uses a local Ollama model, Claude if you choose it in Settings, or file types. Only loose files move. Folders, unfinished downloads and code projects are left alone.
 - **Not covered:** Docker's data. Use `docker system prune`.
 
-## Local and External
+## The four places
 
-Every row in Move and Checklist has a Local / External switch. External archives the item to your chosen target with the options from Settings, checks the copy, then moves the original to the Trash. For a project that has rebuildable folders such as `node_modules`, Attic first asks whether to include them. Local restores it and keeps the copy on the drive. Switching back before a move finishes cancels it.
+- **Home:** how full the Mac is, what is safe to remove, where the space goes, and what you have done so far.
+- **My stuff:** every app, model, project and file in one list, wherever it is now.
+- **Clean up:** one list and one button. Ask for everything safe, or for an amount such as 100 GB.
+- **Organise:** photos, messy folders and packing.
 
-You can have several targets, and Settings lets each type or folder have its own. If one is not connected, its items wait, and nothing moves until you plug it in and press Archive now.
+Command-K finds anything and runs commands. In lists, use the arrow keys and Space, Shift-click for a range, and right-click or the three dots for more.
+
+## Local, Both and External
+
+- **External** packs the item on the drive, checks the copy, then moves the original to the Trash.
+- **Local** brings it back and keeps the drive's copy.
+- **Both**, for projects, folders and files, keeps an ordinary folder on the drive in step with the one on the Mac, in both directions. Attic checks about once a minute while it is open and the drive is connected.
+- **Both**, for apps and models, means a copy is on the drive. Those do not change, so there is nothing to sync.
+
+How syncing decides:
+
+- Changed on one side: that change is copied. Changed on both: the Mac wins, and the drive's version is kept in `Synced/_replaced` and goes to the drive's Trash after 30 days.
+- Files replaced or removed on the Mac go to the Trash.
+- If a folder is missing or cannot be read, syncing stops. It is never taken to mean "remove everything". If more than half of the files vanish, Attic asks first.
+- Syncing is not a backup: a file you remove on one side is removed on the other.
+
+Targets are named by disk and path: `/Volumes/Meku/Music` is "Meku / Music". Each type or folder can have its own. If a drive is not connected, its items wait, and Attic offers to move them when it is back.
+
+## Undo
+
+The Undo button, and the one next to each entry under What you have done, moves things from the Trash back to where they were. It never overwrites, and it works until the Trash is emptied. Without Full Disk Access macOS may not let Attic take things out of the Trash. Removed simulators cannot be undone this way.
+
+## Use it from an iPad
+
+Settings, Use it from an iPad, Turn on, Add a device. Scan the code with the iPad on the same network. It is off until you turn it on.
+
+- The connection is encrypted with a certificate made on your Mac, so Safari warns once. Settings shows the fingerprint to compare.
+- A code works once, for 10 minutes, and is gone after five wrong tries. Attic stores only a hash of each device's key.
+- Only private network addresses are answered. Devices can be limited to looking, or removed at once.
+- The Mac has to be awake with Attic running. Closing the window leaves it in the menu bar.
 
 ## Photos
 
@@ -82,8 +115,8 @@ The gear at the top right holds the target folder and all defaults.
 ## Code
 
     engine/   Python, standard library only: aar.py (packing and checking), store.py (catalog, archive, restore),
-              scan.py, models.py (keep or go), tidy.py, media.py and clues.py (photos), sims.py, home.py, history.py, llm.py, server.py
+              scan.py, models.py (keep or go), tidy.py, media.py and clues.py (photos), sync.py, easy.py (clean up), remote.py, sims.py, home.py, history.py, llm.py, server.py
     web/      the interface, no build step
     app/      Swift window that starts the engine
     app/vision.swift   reads pictures: metadata, faces, scenes, NSFW
-    tests/    python3 tests/test_attic.py and tests/test_photos.py, use throwaway folders
+    tests/    python3 tests/test_attic.py, test_photos.py and test_sync.py, use throwaway folders

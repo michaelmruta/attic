@@ -6,7 +6,7 @@ let slice = "models", askedSims = false;
 const svg = (tag, attrs) => { const e = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
 
 function openHome() {
-  drawHome(); drawProgress();
+  drawHome(); drawQuick(); drawProgress();
   if (askedSims || sims) return;
   askedSims = true;
   api("/api/sims").then(r => { if (!sims && !simsBusy) { sims = r; simKeep = new Set(ui?.simKeep?.length ? ui.simKeep : r.keep); needSystems(); } if (view === "home") drawHome(); }).catch(() => {});

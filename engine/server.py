@@ -1,18 +1,20 @@
 """Local-only web server and job queue. Prints one JSON line with its address, then serves the app."""
-import argparse, collections, csv, hmac, io, json, mimetypes, os, secrets, sys, threading, time, uuid
+import argparse, collections, csv, hmac, io, json, mimetypes, os, secrets, subprocess, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import aar, history, home, llm, media, scan, sims, store, tidy
-from util import CLOUD, disk, du, filesystem, h, HOME, human, Problem, run, settings, tilde, trash, WORK
+import aar, easy, history, home, llm, media, remote, scan, sims, store, sync, tidy
+from util import CLOUD, disk, du, filesystem, h, HOME, human, Problem, run, settings, TEST, tilde, trail, trash, WORK
 
 WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 TOKEN = secrets.token_urlsafe(24)
+HERE = threading.local()  # HERE.device: the paired device a request came from, if not this Mac
 scanner = scan.Scanner()
 
 
 class Job:
-    def __init__(self, kind, label, steps, items=()):
+    def __init__(self, kind, label, steps, items=(), goes=None, quiet=False):
+        self.goes, self.quiet, self.undo = goes, quiet, []  # where the items end up, whether to stay out of the way, what Undo can put back
         self.items = list(items)  # the item each step is about, so its row can show what is happening
         self.id, self.kind, self.label, self.steps = uuid.uuid4().hex[:8], kind, label, steps
         self.stage, self.part, self.index, self.current = "Waiting", 0, 0, ""
@@ -28,7 +30,8 @@ class Job:
         n = max(len(self.steps), 1)
         return {"id": self.id, "kind": self.kind, "label": self.label, "stage": self.stage, "current": self.current, "index": self.index,
                 "total": len(self.steps), "items": self.items, "stopping": self.stop.is_set(), "progress": min(1, (self.index + self.part) / n) if self.state != "done" else 1,
-                "state": self.state, "done": self.done, "errors": self.errors, "freed": self.freed, "result": self.result}
+                "state": self.state, "done": self.done, "errors": self.errors, "freed": self.freed, "result": self.result,
+                "goes": self.goes, "quiet": self.quiet, "undo": self.state == "done" and bool(self.undo)}
 
 
 class Queue:
@@ -56,13 +59,15 @@ class Queue:
                     self.wake.wait()
                 job = next(j for j in self.jobs if j.state == "waiting")
                 job.state = "running"
+            awake = subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())])
             for n, (name, work) in enumerate(job.steps):
                 job.index, job.part, job.current, job.log, before = n, 0, name, {}, job.freed
+                trail.log = moved = []
                 try:
                     job.check()
                     job.result = work(job) or job.result
                     job.done += 1
-                    history.step(job, name, job.freed - before)
+                    history.step(job, name, job.freed - before, moved)
                 except aar.Cancelled:
                     job.errors.append({"name": name, "text": "Stopped. The original was not touched."})
                     break
@@ -71,6 +76,8 @@ class Queue:
                 except Exception as e:
                     print("job error", repr(e), file=sys.stderr)
                     job.errors.append({"name": name, "text": "Something went wrong: %s" % e})
+            awake.terminate()
+            awake.wait()
             job.state, job.stage = "done", ""
             scanner.version += 1
 
@@ -92,6 +99,8 @@ def volumes():
 
 
 def choose(prompt):
+    if getattr(HERE, "device", None):
+        raise Problem("Pick the folder on this screen.")
     script = 'on run argv\ntell current application to activate\nPOSIX path of (choose folder with prompt (item 1 of argv))\nend run'
     code, out, err = run(["/usr/bin/osascript", "-e", script, prompt], timeout=600)
     if code:
@@ -105,12 +114,25 @@ def choose(prompt):
 
 def get_state(q):
     model, names = tidy_model()
-    return {"dest": store.dest_state(), "volumes": volumes(), "disk": disk(HOME), "jobs": [j.view() for j in active[:200]] if (active := queue.active()) and len(active) > 8 else [j.view() for j in list(queue.jobs)[-16:]],
-            "dests": store.all_dests(), "routes": {("folder:" + tilde(k[7:]) if k.startswith("folder:") else k): v for k, v in settings.get("routes", {}).items()}, "waiting": [dict(w, count=len(w["body"]["ids"])) for w in settings.get("waiting", [])],
+    return {"dest": store.dest_state(), "volumes": volumes(), "disk": disk(HOME), "jobs": [j.view() for j in active[:200]] if (active := queue.active()) and len(active) > 8 else [j.view() for j in [j for j in list(queue.jobs) if not j.quiet or j.state != "done"][-16:]],
+            "device": {"name": d["name"], "look": d["look"]} if (d := getattr(HERE, "device", None)) else None,
+            "dests": store.all_dests(), "routes": {("folder:" + tilde(k[7:]) if k.startswith("folder:") else k): v for k, v in settings.get("routes", {}).items()}, "waiting": waiting(),
             "scan": {"running": scanner.running, "step": scanner.step, "finished": scanner.finished, "errors": scanner.errors},
             "version": scanner.version, "ai": {"model": model, "models": names, "choice": settings.get("tidyModel")},
             "tidy": tidy.history(), "ui": ui(), "places": places(),
             "roots": [tilde(r) for r in settings.get("roots", [])], "rebuildable": list(store.REBUILDABLE)}
+
+
+def waiting():
+    return [dict(w, name=store.name_of(w["dest"]), count=len(w["body"]["ids"])) for w in settings.get("waiting", [])]
+
+
+def get_brief(q):
+    """The little the menu bar needs."""
+    j = next((j for j in queue.active() if not j.quiet), None)
+    ready = [w for w in waiting() if store.dest_info(w["dest"])]
+    return {"free": human(disk(HOME)["free"]), "job": j and "%s %d%%" % (j.label, j.view()["progress"] * 100), "ready": sum(w["count"] for w in ready), "drive": ready[0]["name"] if ready else "",
+            "stay": settings.get("ui", {}).get("stay", True), "remote": remote.running()}
 
 
 def places():
@@ -127,7 +149,7 @@ def places():
 
 
 UI = {"view": str, "cat": str, "sort": str, "by": str, "groups": dict, "folder": str, "folders": list, "after": str, "compress": str, "skip": bool, "settings": bool,
-      "format": str, "newest": bool, "rebuild": list, "packFolder": str, "packFormat": str, "packSkip": bool, "packRemove": bool, "packTo": str, "sortBy": list, "sortNsfw": bool, "sortPrivate": bool, "lookHow": str, "theme": str, "simKeep": list, "histBy": str}
+      "format": str, "newest": bool, "rebuild": list, "packFolder": str, "packFormat": str, "packSkip": bool, "packRemove": bool, "packTo": str, "sortBy": list, "sortNsfw": bool, "sortPrivate": bool, "lookHow": str, "theme": str, "simKeep": list, "histBy": str, "stay": bool, "setup": bool, "goal": int, "place": str}
 
 
 def ui():
@@ -159,7 +181,7 @@ def get_items(q):
         archived.setdefault(r["item"], r["created"])
     keep = ("id", "category", "name", "group", "where", "size", "frees", "last", "tags", "why", "important", "suggest", "canTrash",
             "verdict", "detail", "version", "locked", "kind", "maker", "genre")
-    return {"version": scanner.version, "archive": store.view(),
+    return {"version": scanner.version, "archive": store.view(), "pairs": sync.view(),
             "items": [dict({k: i[k] for k in keep if k in i}, to=store.route(i["members"][0], i["category"]), archived=archived.get(i["id"]), extra=len(i["shared"]) if i["category"] == "apps" else 0)
                       for i in list(scanner.items.values())]}
 
@@ -180,6 +202,7 @@ def post_dest(b):
         scanner.version += 1
         return
     path = b.get("path") or choose("Choose the drive or folder for your archive")
+    path = HOME + path[1:] if path and path.startswith("~/") else path
     if path:
         store.set_dest(path)
         scanner.version += 1
@@ -211,7 +234,8 @@ def post_route(b):
     """Give a type or a folder its own target."""
     key = b.get("key")
     if b.get("folder"):
-        path = choose("Choose a folder that gets its own target")
+        path = b.get("path") or choose("Choose a folder that gets its own target")
+        path = HOME + path[1:] if path and path.startswith("~/") else path
         if not path:
             return {}
         key = "folder:" + os.path.realpath(path)
@@ -250,24 +274,34 @@ def archive_to(b):
         settings.set(waiting=keep + [{"id": uuid.uuid4().hex[:8], "dest": dest["id"], "name": dest["name"], "when": time.time(), "body": dict(b, dest=dest["id"])}])
         return {"waiting": True}
     items = [scanner.get(i) for i in b["ids"]]
-    if any(i.get("locked") for i in items):
-        raise Problem("Some of these folders are managed by an app and should stay where they are.")
+    for i in items:
+        free_to_move(i)
+    goes = ["external" if b.get("after") == "trash" else "both" if i["category"] in ("apps", "models") else "local" for i in items]
+    return {"job": queue.add(Job("archive", "Moving to %s" % dest["name"], [(i["name"], archive_step(i, b, dest)) for i in items], b["ids"], goes))}
+
+
+def free_to_move(i):
+    if i.get("locked"):
+        raise Problem("%s is managed by an app and should stay where it is." % i["name"])
+    if sync.of_item(i["id"]):
+        raise Problem("%s is kept in sync. Use its Local / Both / External switch." % i["name"])
+
+
+def archive_step(i, b, dest):
     after = "trash" if b.get("after") == "trash" else "keep"
     compress = b.get("compress") if b.get("compress") in ("auto", "always", "never") else "auto"
 
-    def step(i):
-        def work(job):
-            try:
-                rec = store.archive(i, job, after, compress, bool(b.get("skipRebuildable")), b.get("includeSettings", True) is not False,
-                              b.get("format", "aar"), bool(b.get("newest")), dest["id"])
-                job.log = {"category": i["category"], "bytes": rec["bytes"], "stored": rec["stored"], "drive": dest["name"], "id": rec["id"]}
-            except (Problem, OSError, RuntimeError):
-                explain(dest["id"], "The original was not touched. Connect the drive and move it again.")
-                raise
-            finally:
-                scanner.reconcile()
-        return work
-    return {"job": queue.add(Job("archive", "Archive", [(i["name"], step(i)) for i in items], b["ids"]))}
+    def work(job):
+        try:
+            rec = store.archive(i, job, after, compress, bool(b.get("skipRebuildable")), b.get("includeSettings", True) is not False,
+                          b.get("format", "aar"), bool(b.get("newest")), dest["id"])
+            job.log = {"did": "archived", "category": i["category"], "bytes": rec["bytes"], "stored": rec["stored"], "drive": dest["name"], "id": rec["id"]}
+        except (Problem, OSError, RuntimeError):
+            explain(dest["id"], "The original was not touched. Connect the drive and move it again.")
+            raise
+        finally:
+            scanner.reconcile()
+    return work
 
 
 def post_restore(b):
@@ -283,30 +317,228 @@ def post_restore(b):
                 raise
             scanner.reconcile()
         return work
-    return {"job": queue.add(Job("restore", "Restore", [(r["name"], step(r)) for r in recs], [r["item"] for r in recs]))}
+    return {"job": queue.add(Job("restore", "Bringing back", [(r["name"], step(r)) for r in recs], [r["item"] for r in recs], ["both" if r["category"] in ("apps", "models") else "local" for r in recs]))}
 
 
 def post_trash(b):
     items = [scanner.get(i) for i in b["ids"]]
     archived = {r["item"] for r in store.view()}
     for i in items:
+        free_to_move(i)
         if not i["canTrash"] and i["id"] not in archived:
-            raise Problem("%s has no archived copy yet. Archive it instead." % i["name"])
+            raise Problem("%s has no copy on a drive yet. Move it to a drive instead." % i["name"])
+    return {"job": queue.add(Job("trash", "Move to Trash", [(i["name"], trash_step(i)) for i in items]))}
 
-    def step(i):
+
+def trash_step(i):
+    def work(job):
+        job.stage = "Moving to the Trash"
+        if store.in_use(i["members"]):
+            raise Problem("It is running. Quit it, then try again.")
+        try:
+            for p in i["members"]:
+                trash(p)
+            job.freed += i["frees"] or 0
+            job.log = {"category": i["category"]}
+        finally:
+            scanner.reconcile()
+    return work
+
+
+# ---------- cleaning up in one go ----------
+
+def get_easy(q):
+    """Everything safe to clear, or what it takes to free a number of bytes."""
+    if not cleaner.finished and not cleaner.running and not cleaner.error:
+        cleaner.start()
+    cleaner.refresh()
+    goal = int(q.get("goal", ["0"])[0])
+    base = easy.safe(scanner, cleaner)
+    out = easy.reach(goal, scanner, cleaner) if goal > 0 else {"items": base, "total": sum(i["size"] for i in base), "short": 0, "away": 0}
+    return dict(out, goal=goal, looking=scanner.running or cleaner.running or easy._sims["busy"])
+
+
+def post_clean(b):
+    steps, ids = [], []
+    for w in sorted(b["items"], key=lambda w: w.get("do") == "archive"):
+        source, ident = easy.check(w, scanner, cleaner)
+        if source == "home":
+            i = cleaner.get(ident)
+            steps.append((i["name"], home_step(i, False, None)))
+        elif source == "sim":
+            steps.append(("Simulator", lambda job, ident=ident: (sims.remove_device(job, ident), easy.forget_sims()) and None))
+        else:
+            i = scanner.get(ident)
+            free_to_move(i)
+            if w.get("do") == "archive":
+                dest = store.dest_state(store.route(i["members"][0], i["category"]))
+                if not dest or not dest["connected"]:
+                    raise Problem("Connect %s first." % dest["name"] if dest else "Choose a drive first.")
+                steps.append((i["name"], archive_step(i, dict(ui(), after="trash"), dest)))
+            else:
+                steps.append((i["name"], trash_step(i)))
+        ids.append(ident)
+    if not steps:
+        raise Problem("Nothing was picked.")
+    return {"job": queue.add(Job("clean", "Cleaning up", steps, ids))}
+
+
+def post_put_back(b):
+    """Undo a finished job, or one entry of the history."""
+    if b.get("job"):
+        j = next((j for j in queue.jobs if j.id == b["job"]), None)
+        if not j or not j.undo:
+            raise Problem("There is nothing left to undo here.")
+        out = history.undo(j.undo)
+        j.undo = []
+    else:
+        out = history.undo([b["entry"]])
+    scanner.reconcile()
+    cleaner.refresh()
+    scanner.version += 1
+    return out
+
+
+# ---------- kept in both places ----------
+
+def sync_log(p, r):
+    return {"category": p["category"], "bytes": r["bytes"], "count": r["up"] + r["down"] + r["removed"], "drive": store.name_of(p["dest"])}
+
+
+def sync_job(p, force=False, back=False, quiet=False):
+    def work(job):
+        try:
+            job.log = sync_log(p, sync.run(p["id"], job, force, back))
+        finally:
+            scanner.reconcile()
+    return queue.add(Job("sync", "Syncing", [(p["name"], work)], [p["item"]], ["both"], quiet))
+
+
+def post_sync(b):
+    return {"job": sync_job(sync.get(b["id"]), bool(b.get("force")), bool(b.get("back")))}
+
+
+def post_place(b):
+    """Flip an item to both, or away from it."""
+    ident, to, p = b["id"], b["to"], sync.of_item(b["id"])
+    if any(ident in j.items for j in queue.active()):
+        raise Problem("It is already being moved.")
+    if to == "both" and not p:
+        copy = next((r for r in store.records() if r["item"] == ident), None)
+        i = scanner.items.get(ident) or scanner.away.get(ident) or copy and scan.item(copy["category"], store.remap(copy["members"][0], copy), group=copy.get("group", ""))
+        if not i:
+            raise Problem("That item is no longer in the list. Scan again.")
+        if i.get("locked"):
+            raise Problem("%s is managed by an app and should stay where it is." % i["name"])
+        here = os.path.lexists(i["members"][0])
+        dest = store.route(i["members"][0], i["category"]) if here else copy["dest"]
+        if not dest:
+            raise Problem("Choose a drive first.")
+        if not store.dest_info(dest):
+            raise Problem("Connect %s first." % store.name_of(dest))
+
         def work(job):
-            job.stage = "Moving to the Trash"
-            if store.in_use(i["members"]):
-                raise Problem("It is running. Quit it, then try again.")
             try:
-                for p in i["members"]:
-                    trash(p)
-                job.freed += i["frees"] or 0
-                job.log = {"category": i["category"]}
+                if not os.path.lexists(i["members"][0]):
+                    store.restore(copy["id"], job)
+                new = sync.add(dict(i, id=ident), dest, bool(b.get("skip")))
+                job.log = sync_log(new, sync.run(new["id"], job))
             finally:
                 scanner.reconcile()
-        return work
-    return {"job": queue.add(Job("trash", "Move to Trash", [(i["name"], step(i)) for i in items]))}
+        return {"job": queue.add(Job("sync", "Setting up sync", [(i["name"], work)], [ident], ["both"]))}
+    if not p or to not in ("local", "external"):
+        raise Problem("Nothing to change here.")
+    on, here = bool(store.dest_info(p["dest"])), os.path.lexists(p["src"])
+    if to == "external" and not (on and here):
+        raise Problem("Connect %s first." % store.name_of(p["dest"]) if not on else "It is missing on your Mac. Copy it back first.")
+    if to == "local" and not on:
+        if not here:
+            raise Problem("Its only copy is on %s. Connect it first." % store.name_of(p["dest"]))
+        sync.drop(p["id"])
+        scanner.version += 1
+        return {"left": True}
+    item = scanner.items.get(ident)
+    if to == "external" and not item:
+        raise Problem("That item is no longer in the list. Scan again.")
+
+    def work(job):
+        try:
+            sync.run(p["id"], job, back=not here)  # what was edited on the drive comes along
+            if to == "external":
+                rec = store.archive(item, job, "trash", ui().get("compress", "auto"), p["skip"], True, ui().get("format", "aar"), False, p["dest"])
+                job.log = {"did": "archived", "category": item["category"], "bytes": rec["bytes"], "stored": rec["stored"], "drive": store.name_of(p["dest"]), "id": rec["id"]}
+            if to == "external" or not b.get("keepCopy"):
+                sync.remove_copy(p)
+            sync.drop(p["id"])
+        finally:
+            scanner.reconcile()
+    return {"job": queue.add(Job("sync", "Moving", [(p["name"], work)], [ident], [to]))}
+
+
+def watch_pairs(every=float(os.environ.get("ATTIC_SYNC_EVERY", 60))):
+    """Syncs on its own when something changed and the drive is there. Large folders are checked less often."""
+    later = {}
+    while True:
+        time.sleep(min(every, 5))
+        for p in sync.pairs():
+            on = bool(store.dest_info(p["dest"]))
+            if not on:
+                later.pop(p["id"], None)  # look right away when it is back
+                continue
+            if time.time() < later.get(p["id"], 0) or p["state"] in ("ask", "new") or queue.active():
+                continue
+            began = time.time()
+            try:
+                if sync.due(p):
+                    sync_job(p, quiet=True)
+            except Exception as e:
+                print("sync check", repr(e), file=sys.stderr)
+            later[p["id"]] = time.time() + max(every, 30 * (time.time() - began), 900 if p["state"] == "partly" else 0)
+
+
+# ---------- other devices ----------
+
+def post_remote(b):
+    do = b.get("do")
+    if do == "on":
+        remote.start(RemoteHandler)
+    elif do == "off":
+        remote.stop()
+    elif do == "code":
+        if not remote.running():
+            raise Problem("Turn on access first.")
+        remote.new_code(bool(b.get("look")))
+    elif do == "remove":
+        remote.remove(b["id"])
+    elif do == "look":
+        remote.change(b["id"], look=bool(b.get("look")))
+    return remote.view()
+
+
+def get_qr(q):
+    now = remote.current_code()
+    if not now or not remote.running():
+        raise Problem("There is no code waiting.")
+    code, out, _ = run([media.locate("attic-vision"), "qr", "%s/pair#%s" % (remote.view()["address"], now["code"])])
+    if code:
+        raise Problem("The QR code could not be drawn. Type the address and code instead.")
+    return {"rows": out.split()}
+
+
+def get_browse(q):
+    """Folders for the picker shown on other devices, which cannot open the Mac's own."""
+    path = q.get("path", [""])[0]
+    if not path:
+        return {"path": "", "up": None, "folders": [["Home folder", "~"]] + places() + [[v["name"], v["path"]] for v in volumes() if v["path"] != "/Volumes/Macintosh HD"]}
+    real = os.path.realpath(HOME + path[1:] if path == "~" or path.startswith("~/") else path)
+    if not (real == HOME or real.startswith((HOME + "/", "/Volumes/"))):
+        raise Problem("Choose a folder in your home folder or on a drive.")
+    try:
+        names = sorted((e.name for e in os.scandir(real) if e.is_dir() and not e.name.startswith(".")), key=str.lower)
+    except OSError:
+        raise Problem("macOS does not let Attic look in there.")
+    up = os.path.dirname(real)
+    return {"path": tilde(real), "up": "" if real == HOME or up == "/Volumes" else tilde(up), "folders": [[n, tilde(os.path.join(real, n))] for n in names]}
 
 
 def post_forget(b):
@@ -375,7 +607,7 @@ def post_roots(b):
     if b.get("remove"):
         roots = [r for r in roots if tilde(r) != b["remove"]]
     else:
-        path = choose("Choose a folder that holds projects")
+        path = b.get("path") or choose("Choose a folder that holds projects")
         if not path:
             return
         path = store.check_folder(path)
@@ -525,25 +757,30 @@ def post_home(b):
     if b.get("do") == "archive" and not (dest and dest["connected"]):
         raise Problem("Connect %s first." % dest["name"] if dest else "Choose where archives go first, in Settings.")
 
-    def step(i):
-        def work(job):
-            if b.get("do") != "archive":
-                cleaner.trash(i, job)
-                job.log = {"category": "home"}
-                return
-            cleaner.check(i)
-            try:
-                rec = store.archive(dict(i, category="files"), job, "trash", "always", False, False, "aar", False, dest["id"])
-                job.log = {"category": "home", "bytes": rec["bytes"], "stored": rec["stored"], "drive": dest["name"], "id": rec["id"]}
-            except (Problem, OSError, RuntimeError):
-                explain(dest["id"], "The original was not touched. Connect the drive and try again.")
-                raise
-            finally:
-                cleaner.refresh()
-                scanner.version += 1
-        return work
+    for i in chosen:
+        if any((p["src"] + "/").startswith(i["members"][0] + "/") for p in sync.pairs()):
+            raise Problem("%s holds something that is kept in sync. Switch that to Local first." % i["name"])
     kind = "archive" if b.get("do") == "archive" else "home"
-    return {"job": queue.add(Job(kind, "Archive" if kind == "archive" else "Move to Trash", [(i["name"], step(i)) for i in chosen], [i["id"] for i in chosen]))}
+    return {"job": queue.add(Job(kind, "Moving to %s" % dest["name"] if kind == "archive" else "Move to Trash", [(i["name"], home_step(i, kind == "archive", dest)) for i in chosen], [i["id"] for i in chosen]))}
+
+
+def home_step(i, archive, dest):
+    def work(job):
+        if not archive:
+            cleaner.trash(i, job)
+            job.log = {"category": "home"}
+            return
+        cleaner.check(i)
+        try:
+            rec = store.archive(dict(i, category="files"), job, "trash", "always", False, False, "aar", False, dest["id"])
+            job.log = {"category": "home", "bytes": rec["bytes"], "stored": rec["stored"], "drive": dest["name"], "id": rec["id"]}
+        except (Problem, OSError, RuntimeError):
+            explain(dest["id"], "The original was not touched. Connect the drive and try again.")
+            raise
+        finally:
+            cleaner.refresh()
+            scanner.version += 1
+    return work
 
 
 def post_sims(b):
@@ -566,7 +803,12 @@ def post_sims(b):
 
 
 def get_checklist(q):
-    return {"rows": scanner.checklist(store.view())}
+    rows, kept = scanner.checklist(store.view()), {p["item"]: p for p in sync.view()}
+    for r in rows:
+        p = kept.get(r["id"])
+        if p and r["status"] in ("mac", "both", "gone"):
+            r.update(status="both" if p["onMac"] else "archived", drive=p["drive"], archived=p["last"])
+    return {"rows": rows}
 
 
 def get_files(q):
@@ -589,12 +831,17 @@ POST = {"/api/scan": post_scan, "/api/dest": post_dest, "/api/archive": post_arc
         "/api/tidy/undo": post_undo, "/api/model": post_model, "/api/ui": post_ui, "/api/look": post_look, "/api/pack": post_pack, "/api/clear": post_clear, "/api/roots": post_roots, "/api/reveal": post_reveal}
 
 
+GET.update({"/api/brief": get_brief, "/api/easy": get_easy, "/api/browse": get_browse, "/api/remote": lambda q: remote.view(), "/api/qr": get_qr})
+POST.update({"/api/clean": post_clean, "/api/putback": post_put_back, "/api/place": post_place, "/api/sync": post_sync, "/api/remote": post_remote})
+MAC_ONLY = {"/api/remote", "/api/qr", "/api/reveal", "/api/home/reveal", "/api/photos/reveal", "/api/access"}
+POST["/api/access"] = lambda b: run(["/usr/bin/open", "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"]) and None
 GET.update(PHOTO_GET)
 POST.update(PHOTO_POST)
 
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    device = None
 
     def log_message(self, *a):
         pass
@@ -615,6 +862,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True  # the window closed or moved on
 
     def reply(self, fn, arg):
+        HERE.device = self.device
         try:
             code, data = 200, fn(arg) or {}
         except Problem as e:
@@ -665,7 +913,7 @@ class Handler(BaseHTTPRequestHandler):
             with open(os.path.join(WEB, name), "rb") as f:
                 page = f.read()
                 if name == "index.html":  # the right colours from the first frame
-                    page = page.replace(b"<html ", b'<html data-theme="%s" ' % settings.get("ui", {}).get("theme", "system").encode(), 1)
+                    page = page.replace(b"<html ", b'<html %sdata-theme="%s" ' % (b"data-remote " if self.device else b"", settings.get("ui", {}).get("theme", "system").encode()), 1)
                 self.send(200, page, mimetypes.guess_type(name)[0] or "application/octet-stream")
         except OSError:
             self.send(404, b"Not found", "text/plain")
@@ -683,6 +931,57 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.send(400, b'{"error":"Bad request"}')
         self.reply(fn, data)
+
+
+class RemoteHandler(Handler):
+    """The same app for paired devices, over HTTPS. Everything except the pairing page needs a known device."""
+    timeout = 30
+    OPEN = {"/pair": "pair.html", "/pair.js": "pair.js", "/style.css": "style.css"}
+
+    def hosts(self):
+        port = self.server.server_port
+        return {"%s:%d" % (remote.host().lower(), port), "%s:%d" % (self.connection.getsockname()[0], port)}
+
+    def same_origin(self):
+        host = (self.headers.get("Host") or "").lower()
+        return host in self.hosts() and (self.headers.get("Origin") or "https://" + host).lower() == "https://" + host
+
+    def trusted(self):
+        cookie = dict(p.strip().split("=", 1) for p in self.headers.get("Cookie", "").split(";") if "=" in p)
+        self.device = remote.device(cookie.get("attic_device")) if self.same_origin() else None
+        return bool(self.device)
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path in self.OPEN and self.same_origin():
+            with open(os.path.join(WEB, self.OPEN[path]), "rb") as f:
+                return self.send(200, f.read(), mimetypes.guess_type(self.OPEN[path])[0])
+        if not self.trusted():
+            return self.send(302, b"", extra=[("Location", "/pair")]) if path == "/" and self.same_origin() else self.send(403, b"This device is not paired.", "text/plain")
+        if path in MAC_ONLY:
+            return self.send(403, b'{"error":"This only works on the Mac itself."}')
+        super().do_GET()
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 1 << 40
+        if path == "/api/pair" and self.same_origin() and self.headers.get("Content-Type") == "application/json" and n < 2000:
+            try:
+                b = json.loads(self.rfile.read(n))
+                key = remote.pair(b.get("code", ""), b.get("name", ""))
+            except Problem as e:
+                return self.send(400, json.dumps({"error": str(e)}).encode())
+            except (ValueError, AttributeError):
+                return self.send(400, b'{"error":"Bad request"}')
+            return self.send(200, b"{}", extra=[("Set-Cookie", "attic_device=%s; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000" % key)])
+        if not self.trusted() or path in MAC_ONLY or self.device["look"]:
+            self.close_connection = True  # the body was not read
+            text = "This only works on the Mac itself." if path in MAC_ONLY else "This device may look but not change anything. You can allow it in Attic's settings on your Mac."
+            return self.send(403, json.dumps({"error": text}).encode())
+        super().do_POST()
 
 
 def main():
@@ -712,6 +1011,12 @@ def main():
         scanner.reconcile()  # quick check of the saved list; a full scan only runs when asked for
     else:
         scanner.start()
+    threading.Thread(target=watch_pairs, daemon=True).start()
+    if remote.conf()["on"]:
+        try:
+            remote.start(RemoteHandler)
+        except Problem as e:
+            print("remote", e, file=sys.stderr)
     srv.serve_forever()
 
 
