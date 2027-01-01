@@ -3,7 +3,7 @@ import argparse, collections, csv, hmac, io, json, mimetypes, os, secrets, subpr
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import aar, easy, history, home, llm, media, remote, scan, sims, store, sync, tidy
+import aar, auto, drive, easy, history, home, llm, media, merge, remote, scan, sims, store, sync, tidy
 from util import CLOUD, disk, du, filesystem, h, HOME, human, Problem, run, settings, TEST, tilde, trail, trash, WORK
 
 WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
@@ -118,8 +118,8 @@ def get_state(q):
             "device": {"name": d["name"], "look": d["look"]} if (d := getattr(HERE, "device", None)) else None,
             "dests": store.all_dests(), "routes": {("folder:" + tilde(k[7:]) if k.startswith("folder:") else k): v for k, v in settings.get("routes", {}).items()}, "waiting": waiting(),
             "scan": {"running": scanner.running, "step": scanner.step, "finished": scanner.finished, "errors": scanner.errors},
-            "version": scanner.version, "ai": {"model": model, "models": names, "choice": settings.get("tidyModel")},
-            "tidy": tidy.history(), "ui": ui(), "places": places(),
+            "version": scanner.version, "claude": bool(llm.claude_path()), "ai": {"model": model, "models": names, "choice": settings.get("tidyModel")},
+            "tidy": tidy.history(), "merges": merge.recent(), "ui": ui(), "places": places(),
             "roots": [tilde(r) for r in settings.get("roots", [])], "rebuildable": list(store.REBUILDABLE)}
 
 
@@ -149,7 +149,7 @@ def places():
 
 
 UI = {"view": str, "cat": str, "sort": str, "by": str, "groups": dict, "folder": str, "folders": list, "after": str, "compress": str, "skip": bool, "settings": bool,
-      "format": str, "newest": bool, "rebuild": list, "packFolder": str, "packFormat": str, "packSkip": bool, "packRemove": bool, "packTo": str, "sortBy": list, "sortNsfw": bool, "sortPrivate": bool, "lookHow": str, "theme": str, "simKeep": list, "histBy": str, "stay": bool, "setup": bool, "goal": int, "place": str}
+      "format": str, "newest": bool, "rebuild": list, "space": str, "part": str, "dcat": str, "mergeFrom": str, "mergeTo": str, "mergeAll": bool, "autoFolder": str, "picSize": int, "phView": str, "phDir": str, "phSort": str, "picSide": bool, "picFull": bool, "packFolder": str, "packFormat": str, "packSkip": bool, "packRemove": bool, "packTo": str, "sortBy": list, "sortNsfw": bool, "sortPrivate": bool, "lookHow": str, "theme": str, "simKeep": list, "histBy": str, "stay": bool, "setup": bool, "goal": int, "place": str}
 
 
 def ui():
@@ -176,13 +176,15 @@ def tidy_model():
 
 
 def get_items(q):
-    archived = {}
-    for r in store.view():
-        archived.setdefault(r["item"], r["created"])
+    archived, copies, where, twice = {}, store.view(), drive.spots(), set(settings.get("twice", []))
+    for r in copies:
+        r["spots"] = len(where.get(r["item"], ()))
+        if not r["bad"] and not r["missing"]:
+            archived.setdefault(r["item"], r["created"])
     keep = ("id", "category", "name", "group", "where", "size", "frees", "last", "tags", "why", "important", "suggest", "canTrash",
             "verdict", "detail", "version", "locked", "kind", "maker", "genre")
-    return {"version": scanner.version, "archive": store.view(), "pairs": sync.view(),
-            "items": [dict({k: i[k] for k in keep if k in i}, to=store.route(i["members"][0], i["category"]), archived=archived.get(i["id"]), extra=len(i["shared"]) if i["category"] == "apps" else 0)
+    return {"version": scanner.version, "archive": copies, "pairs": sync.view(), "care": drive.care(scanner, where, store.records()),
+            "items": [dict({k: i[k] for k in keep if k in i}, to=store.route(i["members"][0], i["category"]), archived=archived.get(i["id"]), two=i["id"] in twice, extra=len(i["shared"]) if i["category"] == "apps" else 0)
                       for i in list(scanner.items.values())]}
 
 
@@ -276,6 +278,7 @@ def archive_to(b):
     items = [scanner.get(i) for i in b["ids"]]
     for i in items:
         free_to_move(i)
+        store.must_accept(dest["id"], i["category"])
     goes = ["external" if b.get("after") == "trash" else "both" if i["category"] in ("apps", "models") else "local" for i in items]
     return {"job": queue.add(Job("archive", "Moving to %s" % dest["name"], [(i["name"], archive_step(i, b, dest)) for i in items], b["ids"], goes))}
 
@@ -322,7 +325,7 @@ def post_restore(b):
 
 def post_trash(b):
     items = [scanner.get(i) for i in b["ids"]]
-    archived = {r["item"] for r in store.view()}
+    archived = {r["item"] for r in store.view() if not r["bad"] and not r["missing"]}
     for i in items:
         free_to_move(i)
         if not i["canTrash"] and i["id"] not in archived:
@@ -434,6 +437,7 @@ def post_place(b):
         dest = store.route(i["members"][0], i["category"]) if here else copy["dest"]
         if not dest:
             raise Problem("Choose a drive first.")
+        store.must_accept(dest, i["category"])
         if not store.dest_info(dest):
             raise Problem("Connect %s first." % store.name_of(dest))
 
@@ -480,6 +484,16 @@ def watch_pairs(every=float(os.environ.get("ATTIC_SYNC_EVERY", 60))):
     later = {}
     while True:
         time.sleep(min(every, 5))
+        try:
+            if not queue.active():
+                store.fetch_catalogs()  # from drives used with an older version
+                if store.visible():
+                    with queue.wake:  # no job can start while the folder gets its hidden name
+                        if not queue.active():
+                            for ident, root in store.visible():
+                                store.hide(ident, root)
+        except Exception as e:
+            print("catalog", repr(e), file=sys.stderr)
         for p in sync.pairs():
             on = bool(store.dest_info(p["dest"]))
             if not on:
@@ -539,6 +553,117 @@ def get_browse(q):
         raise Problem("macOS does not let Attic look in there.")
     up = os.path.dirname(real)
     return {"path": tilde(real), "up": "" if real == HOME or up == "/Volumes" else tilde(up), "folders": [[n, tilde(os.path.join(real, n))] for n in names]}
+
+
+# ---------- looking after a drive ----------
+
+def drive_job(kind, label, rows, work, dest=None):
+    """One step per row. A cable that comes out is named as the cause instead of an odd file error."""
+    def step(r):
+        def go(job):
+            try:
+                return work(r, job)
+            except (Problem, OSError, RuntimeError):
+                for d in {r.get("dest"), dest} - {None}:
+                    explain(d, "Nothing was removed. Connect it and try again.")
+                raise
+            finally:
+                scanner.version += 1
+        return go
+    return {"job": queue.add(Job(kind, label, [(r["name"], step(r)) for r in rows]))}
+
+
+def need_ids(b):
+    if not b.get("ids"):
+        raise Problem("Nothing was picked.")
+    return [store.record(i) for i in b["ids"]]
+
+
+def post_verify(b):
+    """Read copies back. All of them for a drive, or only the ones named."""
+    if b.get("ids"):
+        return drive_job("verify", "Checking", need_ids(b), lambda r, job: drive.verify(r["id"], job))
+    drive.need_root(b["id"])
+    rows = sorted(drive.on(b["id"]), key=lambda r: r.get("checked") or 0) + [dict(p, pair=True) for p in sync.pairs() if p["dest"] == b["id"]]
+    if not rows:
+        raise Problem("There is nothing of Attic's on this drive yet.")
+    return drive_job("verify", "Checking", rows, lambda r, job: sync.verify(sync.get(r["id"]), job) if r.get("pair") else drive.verify(r["id"], job))
+
+
+def post_transfer(b):
+    recs, to, move = need_ids(b), b["to"], bool(b.get("move"))
+    drive.need_root(to)
+    for r in recs:
+        drive.need_root(r["dest"])
+        store.must_accept(to, r["category"])
+
+    def work(r, job):
+        new = drive.transfer(r["id"], to, move, job)
+        job.log = drive.log(r, new, move)
+        scanner.reconcile()
+    return drive_job("transfer", ("Moving to %s" if move else "Copying to %s") % store.name_of(to), recs, work, to)
+
+
+def post_retire(b):
+    return {"job": queue.add(Job("retire", "Moving everything to %s" % store.name_of(b["to"]), drive.retire_steps(b["id"], b["to"])))}
+
+
+def post_free(b):
+    names = {i["key"]: i["name"] for i in drive.spare_copies(b["id"])}
+    rows = [{"name": names[k], "key": k} for k in b["keys"] if k in names]
+    if not rows:
+        raise Problem("Nothing was picked.")
+    out = drive_job("free", "Freeing up %s" % store.name_of(b["id"]), rows, lambda r, job: drive.clear(b["id"], r["key"], job), b["id"])
+    return out
+
+
+def post_adopt(b):
+    """Put things that are already on the drive on the list, without moving them."""
+    paths = b.get("paths") or [b.get("path") or choose("Choose something on %s" % store.name_of(b["id"]))]
+    paths = [HOME + p[1:] if p.startswith("~/") else p for p in paths if p]
+    if not paths:
+        return {}
+    kinds = b.get("kinds") or {}
+    for p in paths:
+        drive.check_loose(b["id"], p)
+        if kinds.get(p) not in (None, "apps", "projects", "files"):
+            raise Problem("Unknown type.")
+
+    def work(r, job):
+        rec = drive.adopt(b["id"], r["path"], scanner, job, kinds.get(r["path"]))
+        job.log = {"category": rec["category"], "bytes": rec["bytes"], "drive": store.name_of(b["id"]), "id": rec["id"]}
+    return drive_job("adopt", "Adding to the list", [{"name": os.path.basename(p), "path": p} for p in paths], work, b["id"])
+
+
+def post_accept(b):
+    return drive_job("verify", "Taking new fingerprints", need_ids(b), lambda r, job: drive.accept(r["id"], job))
+
+
+def post_unlist(b):
+    """Forget things that were on the drive before Attic, and leave them there."""
+    for r in need_ids(b):
+        if not r.get("adopted"):
+            raise Problem("%s was put there by Attic. Delete it from the drive instead." % r["name"])
+        root = drive.need_root(r["dest"])
+        store.unlist(r, root)
+        store.write_inventory()
+    scanner.version += 1
+
+
+def post_take_out(b):
+    r = store.record(b["id"])
+    return drive_job("takeout", "Taking out", [dict(r, name=os.path.basename(b["path"]))], lambda r, job: drive.take_out(b["id"], b["path"], job))
+
+
+def post_two(b):
+    for i in b["items"]:
+        drive.set_two(i, bool(b.get("on")))
+    scanner.version += 1
+
+
+def post_drive_conf(b):
+    drive.configure(b["id"], b)
+    scanner.version += 1
 
 
 def post_forget(b):
@@ -644,6 +769,73 @@ def post_undo(b):
     return tidy.undo(b["id"])
 
 
+# ---------- merging two folders ----------
+
+merges = {}
+
+
+def post_merge_pick(b):
+    path = b.get("path") or choose({"source": "Choose the folder to empty", "auto": "Choose a folder to organise"}.get(b.get("which"), "Choose the folder that gets everything"))
+    path = HOME + path[1:] if path and path.startswith("~/") else path
+    return {"path": tilde(store.check_folder(path))} if path else {}
+
+
+def post_merge_plan(b):
+    merge.check(b["source"], b["target"])
+
+    def work(job):
+        merges.clear()  # one preview at a time
+        plan = merges[job.id] = merge.Plan(b["source"], b["target"], job, bool(b.get("everywhere")))
+        return dict(plan.view(), id=job.id)
+    return {"job": queue.add(Job("plan", "Comparing", [(os.path.basename(b["source"]), work)]))}
+
+
+def post_merge(b):
+    plan = merges.pop(b["id"], None)
+    if not plan:
+        raise Problem("This preview is out of date. Compare the folders again.")
+
+    def work(job):
+        try:
+            r = merge.run(plan, job)
+            job.log = {"label": "%s into %s" % (r["source"], r["target"]), "category": "files", "bytes": r["bytes"], "count": sum(r["counts"].values())}
+            return r
+        finally:
+            scanner.reconcile()
+    return {"job": queue.add(Job("merge", "Merging", [(os.path.basename(plan.source), work)]))}
+
+
+def post_auto(b):
+    """Let Claude organise a folder, right away or as a preview."""
+    folder = HOME + b["folder"][1:] if b["folder"].startswith("~/") else b["folder"]
+    auto.tidy.allowed(folder)
+    if b.get("moves") is not None:
+        def carry(job):
+            r = auto.apply(folder, b["moves"], job)
+            job.log = {"label": tilde(folder), "count": r["moved"], "category": "files"}
+            scanner.reconcile()
+            return r
+        return {"job": queue.add(Job("auto", "Organising", [(tilde(folder), carry)]))}
+
+    def work(job):
+        p = auto.plan(folder, job)
+        if b.get("preview"):
+            return p
+        r = dict(auto.apply(folder, p["moves"], job), note=p["note"])
+        job.log = {"label": tilde(folder), "count": r["moved"], "category": "files"}
+        scanner.reconcile()
+        return r
+    return {"job": queue.add(Job("plan" if b.get("preview") else "auto", "Organising", [(tilde(folder), work)]))}
+
+
+def post_merge_undo(b):
+    if queue.active():
+        raise Problem("Wait for the current job to finish first.")
+    r = merge.undo(b["id"])
+    scanner.reconcile()
+    return r
+
+
 def post_model(b):
     settings.set(tidyModel=b.get("model") or None)
     _ai[0] = 0
@@ -655,11 +847,13 @@ def post_reveal(b):
         root = store.dest_info(r["dest"])
         if not root:
             raise Problem("Connect the drive first.")
-        path = os.path.join(root, r["payload"])
+        path = store.payload_of(r, root)
     elif b.get("dest"):
-        path = store.current()[1]
+        path = store.current(b["dest"] if isinstance(b["dest"], str) else None)[1]
         if not path:
             raise Problem("Connect the drive first.")
+        run(["/usr/bin/open", path])  # opened, not pointed at: Finder does not show a hidden folder from outside
+        return
     elif b.get("job"):
         path = next((j.result["path"] for j in queue.jobs if j.id == b["job"] and j.result), None)
         if not path:
@@ -684,7 +878,7 @@ def photos():
 def photo_state(q):
     lib = media.library()
     model, names = tidy_model()
-    return dict(lib.state(llm.online(model)) if lib else {"root": None}, ai=model, jobs=[j.view() for j in queue.jobs if j.kind in ("sort", "unsort", "dupes")][-3:])
+    return dict(lib.state(llm.online(model)) if lib else {"root": None}, ai=model, keys=settings.get("photoKeys", {}), jobs=[j.view() for j in queue.jobs if j.kind in ("sort", "unsort", "dupes")][-3:])
 
 
 def post_photos(b):
@@ -740,6 +934,28 @@ def post_unsort(b):
     return {"job": queue.add(Job("unsort", "Putting photos back", [(tilde(lib.root), lambda job: lib.undo(job, b["id"]))]))}
 
 
+def post_send(b):
+    lib = idle()
+    label = b.get("label") or settings.get("photoKeys", {}).get(b.get("key"))
+    if not label and b.get("into") is None:
+        raise Problem("No label is set for that key.")
+    r = lib.send(label, b.get("sets") or [], b.get("files") or [], b.get("folders") or [], b.get("into"))
+    history.add("organised", "%s, to %s" % (tilde(lib.root), r["to"]), count=r["count"], category="files")
+    return r
+
+
+def post_show(b):
+    lib = photos()
+    if "file" in b:
+        r = lib.q("select dir, name from files where id=?", int(b["file"]))
+        path = r and lib.path(*r[0])
+    else:
+        path = lib.path(lib.inside(b["dir"]) if "dir" in b else lib.sets[b["id"]]["dir"])
+    if not path or not os.path.lexists(path):
+        raise Problem("That is no longer there.")
+    run(["/usr/bin/open", "-R", path])
+
+
 def post_drop(b):
     lib = idle()
     return {"job": queue.add(Job("dupes", "Removing duplicates", [(tilde(lib.root), lambda job: lib.drop_duplicates(job, set(b.get("copies", [])), bool(b.get("loose"))))]))}
@@ -757,6 +973,8 @@ def post_home(b):
     if b.get("do") == "archive" and not (dest and dest["connected"]):
         raise Problem("Connect %s first." % dest["name"] if dest else "Choose where archives go first, in Settings.")
 
+    if b.get("do") == "archive":
+        store.must_accept(dest["id"], "home")
     for i in chosen:
         if any((p["src"] + "/").startswith(i["members"][0] + "/") for p in sync.pairs()):
             raise Problem("%s holds something that is kept in sync. Switch that to Local first." % i["name"])
@@ -815,15 +1033,17 @@ def get_files(q):
     return {"files": [[f[0], f[2]] for f in store.files_of(q["id"][0]) if f[1] == "F"][:3000]}
 
 
-PHOTO_GET = {"/api/photos": photo_state, "/api/photos/sets": lambda q: {"version": photos().version, "sets": [photos().sets[i] for i in photos().order], "people": photos().people()},
+PHOTO_GET = {"/api/photos/browse": lambda q: photos().browse(q.get("dir", [""])[0]), "/api/photos": photo_state, "/api/photos/sets": lambda q: {"version": photos().version, "sets": [photos().sets[i] for i in photos().order], "people": photos().people()},
              "/api/photos/files": lambda q: {"files": photos().files(q["id"][0], int(q.get("from", ["0"])[0]))}, "/api/photos/dupes": lambda q: {"dupes": photos().view_duplicates()}}
 PHOTO_GET["/api/sims"] = lambda q: sims.listing()
 PHOTO_GET["/api/home"] = lambda q: cleaner.view()
 PHOTO_GET["/api/history"] = lambda q: history.view()
+PHOTO_GET["/api/deleted"] = lambda q: {"rows": history.deleted()}
 PHOTO_POST = {"/api/home/scan": lambda b: cleaner.start(), "/api/home/clean": post_home, "/api/home/reveal": lambda b: run(["/usr/bin/open", "-R", cleaner.items[b["id"]]["members"][0]]) and None, "/api/sims/remove": post_sims, "/api/photos/choose": post_photos, "/api/photos/run": post_pass, "/api/photos/stop": lambda b: photos().stop.set(),
               "/api/photos/edit": lambda b: photos().edit(b["ids"], b["change"]), "/api/photos/person": lambda b: photos().name_person(int(b["id"]), b.get("name") or "", bool(b.get("hide"))),
+              "/api/photos/keys": lambda b: media.set_keys(b["keys"]), "/api/photos/send": post_send, "/api/photos/unsend": lambda b: idle().unsend(), "/api/photos/resend": lambda b: idle().resend(),
               "/api/photos/plan": post_sort_plan, "/api/photos/sort": post_sort, "/api/photos/undo": post_unsort, "/api/photos/drop": post_drop, "/api/wait": post_wait, "/api/route": post_route,
-              "/api/photos/reveal": lambda b: run(["/usr/bin/open", "-R", photos().path(photos().sets[b["id"]]["dir"], "")]) and None}
+              "/api/photos/reveal": post_show}
 GET = {"/api/state": get_state, "/api/items": get_items, "/api/checklist": get_checklist, "/api/files": get_files,
        "/api/search": lambda q: {"hits": store.search(q["q"][0]) if len(q.get("q", [""])[0]) > 1 else []}}
 POST = {"/api/scan": post_scan, "/api/dest": post_dest, "/api/archive": post_archive, "/api/restore": post_restore, "/api/trash": post_trash,
@@ -835,6 +1055,9 @@ GET.update({"/api/brief": get_brief, "/api/easy": get_easy, "/api/browse": get_b
 POST.update({"/api/clean": post_clean, "/api/putback": post_put_back, "/api/place": post_place, "/api/sync": post_sync, "/api/remote": post_remote})
 MAC_ONLY = {"/api/remote", "/api/qr", "/api/reveal", "/api/home/reveal", "/api/photos/reveal", "/api/access"}
 POST["/api/access"] = lambda b: run(["/usr/bin/open", "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"]) and None
+GET.update({"/api/drive": lambda q: drive.view(q["id"][0], q.get("again", [""])[0] == "1"), "/api/drive/free": lambda q: {"rows": drive.spare_copies(q["id"][0])}, "/api/inside": lambda q: drive.inside(q["id"][0], q.get("path", [""])[0])})
+POST.update({"/api/drive/verify": post_verify, "/api/drive/transfer": post_transfer, "/api/drive/retire": post_retire, "/api/drive/free": post_free, "/api/drive/adopt": post_adopt, "/api/drive/accept": post_accept,
+             "/api/drive/unlist": post_unlist, "/api/drive/conf": post_drive_conf, "/api/merge/pick": post_merge_pick, "/api/auto": post_auto, "/api/merge/plan": post_merge_plan, "/api/merge": post_merge, "/api/merge/undo": post_merge_undo, "/api/takeout": post_take_out, "/api/two": post_two})
 GET.update(PHOTO_GET)
 POST.update(PHOTO_POST)
 
@@ -899,6 +1122,8 @@ class Handler(BaseHTTPRequestHandler):
             except (Problem, KeyError, ValueError):
                 pic = None
             return self.send(200, pic, "image/jpeg", cache="private, max-age=86400") if pic else self.send(404, b"", "text/plain")
+        if u.path == "/deleted.csv":
+            return self.send(200, history.deleted_csv().encode("utf-8-sig", "replace"), "text/csv", [("Content-Disposition", "attachment; filename=attic-deleted-files.csv")])
         if u.path == "/checklist.csv":
             buf = io.StringIO()
             w = csv.writer(buf)

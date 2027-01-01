@@ -1,6 +1,6 @@
 """What a photo's path, name and embedded data already say, before anything looks at the picture.
 
-    stephanie/iphone 2025-15-12/IMG_0042.HEIC  ->  person Stephanie, source iPhone, 15 December 2025
+    rosalind/iphone 2025-15-12/IMG_0042.HEIC  ->  person Rosalind, source iPhone, 15 December 2025
 """
 import datetime, re, time
 
@@ -48,7 +48,7 @@ def names():
                   "skip", "spike", "spy", "tor", "wolf", "mac", "rand", "joy", "hope", "faith", "grace", "sunny", "major", "earl", "duke", "chase", "carol", "robin", "jean", "gene", "pat", "sue", "bob", "jay", "van", "dan"} | EXTRA_NAMES
 
 
-EXTRA_NAMES = set("steph stephanie mike michael chris alex alexa angelo angela anna maria jose juan mia mae joy jen jenny jessica jess ashley kim kimberly nicole sofia sophia "
+EXTRA_NAMES = set("rosa rosalind mike michael chris alex alexa angelo angela anna maria jose juan mia mae joy jen jenny jessica jess ashley kim kimberly nicole sofia sophia "
                   "bella isabella chloe emma olivia ella lily luna zoe aya yuki sakura mei ling wei raj priya omar fatima ahmed ali sara sarah daniel danny ben sam max leo noah liam "
                   "lucas ethan ryan kevin brian jason justin joshua josh matt matthew andrew andy tony nick jake jacob mama mom mum dad papa lola lolo tita tito ate kuya".split())
 NAMES = names()
@@ -136,7 +136,7 @@ def folder(name):
     if len(plain) == 1 and plain[0] in CATEGORY_WORDS:
         out["category"] = CATEGORY_WORDS[plain[0]]
     elif 1 <= len(plain) <= 3 and plain[0] in NAMES and all(re.match(r"^[^\W\d]+$", p) for p in plain):
-        # "Stephanie", "Stephanie Cruz" and "mom and dad" are people. "Stephanie birthday" is an event with Stephanie in it.
+        # "Rosalind", "Rosalind Cruz" and "mom and dad" are people. "Rosalind birthday" is an event with Rosalind in it.
         if len(plain) == 1 or "and" in [k.lower() for k in keep] or all(p in NAMES or (WORDS and p not in WORDS and p.rstrip("s") not in WORDS) for p in plain):
             out["person"] = " ".join(k if k.lower() == "and" else k[:1].upper() + k[1:] for k in keep)
         else:

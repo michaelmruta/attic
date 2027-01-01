@@ -65,6 +65,8 @@ def ask_claude(model, prompt, schema, images, timeout):
     # No tools, no settings, no plugins, no saved session: it can only answer.
     cmd = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", CLAUDE[model], "--safe-mode", "--tools", "", "--strict-mcp-config",
            "--no-session-persistence", "--disable-slash-commands", "--system-prompt", "You sort a person's files and photos. Answer only in the requested structure.", "--json-schema", json.dumps(schema)]
+    if not images:
+        cmd += ["--effort", "low"]  # sorting names: the same answer as with more thought, five times as fast
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
     env["HOME"] = os.path.expanduser("~")
     try:

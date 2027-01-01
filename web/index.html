@@ -8,6 +8,7 @@
 </head>
 <body>
 <nav id="nav" aria-label="Places">
+  <button id="space" aria-haspopup="menu" aria-expanded="false" title="Switch between your Mac and your drives"></button>
   <button data-place="home">Home</button>
   <button data-place="stuff">My stuff</button>
   <button data-place="clean">Clean up</button>
@@ -22,6 +23,7 @@
     <h1 id="home-h">Your Mac</h1>
     <p id="home-sub" class="lead"></p>
     <section id="quick"></section>
+    <div id="care"></div>
     <section id="chart">
       <svg id="pie" viewBox="-205 -190 410 380" role="group" aria-label="Pie chart of disk use by category"></svg>
       <table><thead><tr><th>Category</th><th class="n">Size</th><th class="n">Share</th></tr></thead><tbody id="legend"></tbody></table>
@@ -36,7 +38,7 @@
     <div class="title"><h1>My stuff</h1><p id="mac-free"></p><button id="rescan" class="quiet">Scan again</button></div>
     <div id="bar" role="img"></div>
     <div id="drives"></div>
-    <div id="tabs" role="tablist" aria-label="Categories"></div>
+    <div id="tabs" class="tabs" role="tablist" aria-label="Categories"></div>
     <div class="tools">
       <input id="q" type="search" placeholder="Filter by name" aria-label="Filter by name, place, company or category">
       <div id="places" class="seg" role="radiogroup" aria-label="Where it is"></div>
@@ -62,7 +64,8 @@
 
 <main id="photos" class="view" hidden>
   <div id="ph-top"></div>
-  <div id="ph-main"><aside id="ph-side"></aside><div id="ph-grid" class="scroll"></div></div>
+  <aside id="ph-side"></aside>
+  <div id="ph-grid" class="scroll"></div>
   <footer id="ph-foot"></footer>
 </main>
 
@@ -81,6 +84,39 @@
     <h1>What you have done</h1>
     <p id="hi-lead" class="lead"></p>
     <div id="hi-body"></div>
+  </div>
+</main>
+
+<main id="gone" class="view" hidden>
+  <div class="page wide">
+    <div class="title"><div><h1>Deleted files</h1><p id="gone-lead" class="lead"></p></div><a class="button" href="/deleted.csv" download>Save as CSV</a></div>
+    <div id="gone-tools" class="gone-tools"></div>
+    <div id="gone-body"></div>
+  </div>
+</main>
+
+<main id="drive" class="view" hidden>
+  <div class="scroll"><div id="dr-body" class="page wide"></div></div>
+  <footer id="dr-foot" class="foot" hidden></footer>
+</main>
+
+<main id="auto" class="view" hidden>
+  <div class="page">
+    <h1>Organise a folder for me</h1>
+    <p class="lead">Claude Sonnet looks at the names in a folder, works out a structure that makes sense, and Attic moves everything into it. Nothing is renamed or deleted, and you can undo it.</p>
+    <div id="au-body"></div>
+    <div id="au-out" aria-live="polite"></div>
+    <div id="au-log"></div>
+  </div>
+</main>
+
+<main id="merge" class="view" hidden>
+  <div class="page">
+    <h1>Merge folders</h1>
+    <p class="lead">Moves everything from one folder into another. Folders with the same name are combined, never replaced. Files the target already has go to the Trash. A different file with the same name moves over under a new name.</p>
+    <div id="mg-body"></div>
+    <div id="mg-out" aria-live="polite"></div>
+    <div id="mg-log"></div>
   </div>
 </main>
 
@@ -123,20 +159,29 @@
 
 <aside id="job" hidden aria-live="polite"></aside>
 <dialog id="dlg"></dialog>
+<dialog id="look" aria-label="Preview"></dialog>
 <dialog id="big" aria-label="Collection"></dialog>
 <dialog id="find" aria-label="Find anything"></dialog>
 <dialog id="folder" aria-label="Choose a folder"></dialog>
+<dialog id="peek" aria-label="Inside a copy"></dialog>
 <dialog id="prefs" aria-label="Settings"></dialog>
 <div id="menu" role="menu" hidden></div>
+<div id="spaces" role="menu" aria-label="Your Mac and your drives" hidden></div>
 <div id="tip" hidden></div>
 <div id="toast" role="status"></div>
 <script src="/app.js"></script>
 <script src="/home.js"></script>
 <script src="/photos.js"></script>
+<script src="/keys.js"></script>
+<script src="/finder.js"></script>
 <script src="/sims.js"></script>
 <script src="/cleaner.js"></script>
 <script src="/history.js"></script>
+<script src="/deleted.js"></script>
 <script src="/easy.js"></script>
+<script src="/drive.js"></script>
+<script src="/merge.js"></script>
+<script src="/auto.js"></script>
 <script src="/find.js"></script>
 <script src="/devices.js"></script>
 </body>

@@ -6,7 +6,7 @@ Files are moved inside the chosen folder, never overwritten, and every run can b
 import json, os, plistlib, re, time, uuid
 import llm
 from scan import EXT, UNFINISHED
-from util import SUPPORT, Problem, clean_name, human, personal, read_json, run, tilde, unique, write_json
+from util import HOME, SUPPORT, Problem, clean_name, human, is_attic, personal, read_json, run, tilde, unique, write_json
 
 LOG = os.path.join(SUPPORT, "tidy")
 BATCH = 25
@@ -16,7 +16,9 @@ def allowed(folder):
     folder = os.path.realpath(folder)
     if not personal(folder) or not os.path.isdir(folder) or any(p.startswith(".") for p in folder.split("/")):
         raise Problem("Choose a folder inside your home folder or on an external drive.")
-    if any(os.path.exists(os.path.join(folder, m)) for m in (".git", "package.json", "Cargo.toml", "pyproject.toml", "_catalog")):
+    # A stray package.json in Downloads does not make Downloads a project.
+    everyday = folder in [os.path.join(os.path.realpath(HOME), d) for d in ("Downloads", "Desktop", "Documents")]
+    if any(os.path.exists(os.path.join(folder, m)) for m in ((".git", "_catalog", ".attic.json") if everyday else (".git", "package.json", "Cargo.toml", "pyproject.toml", "_catalog", ".attic.json"))):
         raise Problem("That looks like a project. Moving its files around would break it, so Attic will not tidy it.")
     return folder
 
@@ -35,7 +37,7 @@ def clutter(folder):
 
 def folders(folder):
     return sorted(e.name for e in os.scandir(folder) if e.is_dir(follow_symlinks=False) and not e.name.startswith(".")
-                  and "." not in e.name[-12:] and not os.path.exists(os.path.join(e.path, "_catalog")))
+                  and "." not in e.name[-12:] and not is_attic(e.path))
 
 
 def rule(name, existing):
@@ -145,12 +147,15 @@ def undo(ident):
     back = left = 0
     for name, rel in reversed(entry["moves"]):
         src, dst = os.path.join(entry["folder"], rel), os.path.join(entry["folder"], name)
-        if os.path.isfile(src) and not os.path.lexists(dst):
+        if os.path.lexists(src) and not os.path.lexists(dst):
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
             os.rename(src, dst)
             back += 1
+        elif entry.get("auto") and os.path.lexists(dst) and not os.path.lexists(src):
+            pass  # written down but never moved
         else:
             left += 1
-    for d in entry["made"]:
+    for d in reversed(entry["made"]):
         try:
             os.rmdir(os.path.join(entry["folder"], d))
         except OSError:
@@ -164,5 +169,5 @@ def history():
     for n in os.listdir(LOG) if os.path.isdir(LOG) else []:
         e = read_json(os.path.join(LOG, n), None)
         if e and n.endswith(".json"):
-            out.append({"id": e["id"], "label": e["label"], "when": e["when"], "count": len(e["moves"])})
+            out.append({"id": e["id"], "label": e["label"], "when": e["when"], "count": len(e["moves"]), "auto": bool(e.get("auto"))})
     return sorted(out, key=lambda e: -e["when"])[:10]

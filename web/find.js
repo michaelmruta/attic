@@ -6,7 +6,7 @@ function jump(i) {
   go("move"); drawMac(); $("items").scrollTop = 0;
 }
 const COMMANDS = () => [["Clean up everything safe", () => { remember({goal: 0}); go("clean"); }], ["Free up 100 GB", () => { remember({goal: 100}); go("clean"); }], ["Scan this Mac again", attempt(() => api("/api/scan", {}))], ["Settings", () => $("open-settings").click()],
-  ...Object.values(PLACES).flat().map(([v, t]) => [`Go to ${t}`, () => go(v)])];
+  ...state.dests.map(d => [`Open ${d.name}`, () => openSpace(d.id, "home")]), ...Object.values(PLACES).flat().map(([v, t]) => [`Go to ${t}`, () => go(v)])];
 function finds(q) {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean), fits = t => words.every(w => t.toLowerCase().includes(w)), first = t => t.toLowerCase().startsWith(q.toLowerCase()) ? 0 : 1;
   if (!words.length) return COMMANDS().slice(0, 4).map(([name, run]) => ({name, what: "", run}));
@@ -50,7 +50,7 @@ $("find").addEventListener("click", e => { if (e.target === $("find")) $("find")
 document.addEventListener("keydown", e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("find").open ? $("find").close() : openFind(); } });
 
 /* ---------- lists: arrows, Shift-click, menu ---------- */
-const SETS = {mac: [sel, () => drawMac()], drive: [rsel, () => drawMac()], home: [hsel, () => drawCleaner()]};
+const SETS = {mac: [sel, () => drawMac()], drive: [rsel, () => view === "drive" ? drawDrive() : drawMac()], home: [hsel, () => drawCleaner()]};
 const rowsNow = () => [...document.querySelectorAll(".view:not([hidden]) .row>input:not(:disabled)")];
 document.addEventListener("keydown", e => {
   if (!["ArrowDown", "ArrowUp"].includes(e.key) || document.querySelector("dialog[open]") || !$("menu").hidden) return;
@@ -83,13 +83,14 @@ function actionsFor(set, id) {
   const pick = [on ? "Untick" : "Tick", () => { toggle(picked, [id], !on); redraw(); }];
   if (set === "drive") {
     const a = archive.find(x => x.id === id);
-    return a && [pick, a.connected && !a.missing && !look && ["Bring back to this Mac", () => restore([a])], mac && a.connected && !a.missing && ["Show in Finder", () => api("/api/reveal", {archive: id})], a.connected && !look && ["Delete from drive", () => askForget([a])]];
+    return a && [pick, a.connected && !a.missing && !look && ["Bring back to this Mac", () => restore([a])], mac && a.connected && !a.missing && ["Show in Finder", () => api("/api/reveal", {archive: id})], ...copyActions(a), a.connected && !look && ["Delete from drive", () => askForget([a])]];
   }
   if (set === "home") return [pick, mac && ["Show in Finder", () => api("/api/home/reveal", {id})], !look && ["Move to Trash", () => { hsel.clear(); hsel.add(id); drawCleaner(); askClean("trash"); }]];
   const i = items.find(x => x.id === id), p = pairOf(id), old = copyOf(id);
   if (!i) return null;
   return [pick, mac && ["Show in Finder", () => api("/api/reveal", {id})], !look && p?.connected && ["Sync now", () => api("/api/sync", {id: p.id})], !look && !p && i.category !== "rebuildable" && ["Move to drive, with options", () => askArchive(i)],
     !look && ["projects", "files"].includes(i.category) && ["Compress", () => askCompress(i)], !look && !p && old?.connected && ["Delete the copy on " + old.drive, () => askForget([old])],
+    !look && i.category !== "rebuildable" && [i.two ? "Stop keeping two copies" : "Keep two copies", () => keepTwo(id, i.name, !i.two)], !look && i.kind === "Folders" && !p && ["Merge into another folder", () => { remember({mergeFrom: i.where}); go("merge"); }],
     !look && !p && (i.canTrash || i.archived) && ["Move to Trash", () => { sel.clear(); rsel.clear(); sel.add(id); drawMac(); askTrash(); }]];
 }
 let menuFrom = null;
@@ -98,7 +99,7 @@ function openMenu(r, x, y) {
   if (!list || r.classList.contains("locked")) return;
   const m = $("menu");
   menuFrom = r.dataset.id;
-  put("menu", list.map(([t, fn]) => el("button", {role: "menuitem", disabled: !!active() && !["Tick", "Untick", "Show in Finder"].includes(t), onclick: () => { closeMenu(); attempt(async () => { await fn(); })(); }}, t)));
+  put("menu", list.map(([t, fn]) => el("button", {role: "menuitem", disabled: !!active() && !["Tick", "Untick", "Show in Finder", "Look inside", "Keep two copies", "Stop keeping two copies"].includes(t), onclick: () => { closeMenu(); attempt(async () => { await fn(); })(); }}, t)));
   m.hidden = false;
   m.style.left = Math.max(8, Math.min(x, innerWidth - m.offsetWidth - 8)) + "px"; m.style.top = Math.max(8, Math.min(y, innerHeight - m.offsetHeight - 8)) + "px";
   m.firstChild.focus({preventScroll: true});

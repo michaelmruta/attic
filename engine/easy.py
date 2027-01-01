@@ -75,7 +75,7 @@ def wider(scanner, chosen):
             if not d or not d["connected"] or d["same"]:
                 away += size
                 continue
-            left = room.setdefault(d["id"], d["free"] - (5 << 30))
+            left = room.setdefault(d["id"], d["free"] - max(5 << 30, store.spare(d["id"])))
             out.append(dict(row, do="archive", tier="drive", size=size, kind="Unused for 6 months, moves to a drive", why="Moves to %s. You can bring it back any time." % d["name"], dest=d["id"], fits=left))
     return sorted(out, key=lambda i: (i["tier"] != "again", i["last"] or 0)), away
 

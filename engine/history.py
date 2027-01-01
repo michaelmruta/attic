@@ -1,10 +1,10 @@
 """What Attic has done and when. One line per action, added as it happens."""
-import json, os, threading, time, uuid
+import csv, io, json, os, threading, time, uuid
 import store
-from util import SUPPORT, WORK, Problem, run, tilde
+from util import SUPPORT, WORK, Problem, human, run, tilde
 
 FILE = os.path.join(SUPPORT, "history.jsonl")
-DID = {"archive": "archived", "restore": "restored", "trash": "trashed", "home": "trashed", "clean": "trashed", "sync": "synced", "clear": "trashed", "dupes": "trashed", "sims": "trashed", "forget": "forgotten", "pack": "packed", "sort": "organised", "unsort": "organised"}
+DID = {"archive": "archived", "restore": "restored", "trash": "trashed", "home": "trashed", "clean": "trashed", "sync": "synced", "clear": "trashed", "dupes": "trashed", "sims": "trashed", "forget": "forgotten", "pack": "packed", "free": "forgotten", "transfer": "transferred", "retire": "transferred", "adopt": "adopted", "merge": "merged", "auto": "organised", "sort": "organised", "unsort": "organised"}
 SESSION = int(time.time())
 _lock = threading.Lock()
 
@@ -26,7 +26,10 @@ def step(job, name, freed, moves=()):
     did = log.pop("did", DID[job.kind])
     if did == "synced" and not log.get("count"):
         return  # nothing had changed
-    moves = [m for m in moves if not m[0].startswith(WORK + "/") and did in ("trashed", "archived", "packed")]
+    went = [m for m in moves if not m[0].startswith(WORK + "/")]
+    moves = went if did in ("trashed", "archived", "packed") else []
+    if went and not moves:
+        log["went"] = went  # cannot be undone from here, but belongs on the list of deleted files
     ident = add(did, name, freed=freed, **dict({"bytes": freed}, **log, **({"moves": moves} if moves else {})))
     if moves:
         job.undo.append(ident)
@@ -66,6 +69,55 @@ def in_trash(m):
 
 def can_undo(e):
     return bool(e.get("moves")) and not e.get("undone") and all(in_trash(m) for m in e["moves"])
+
+
+def place_now(e):
+    """Where something that left the Mac is today: back, drive, trash, gone, or unknown when macOS does not let Attic look."""
+    if e.get("undone"):
+        return "back"
+    moves = e.get("moves") or e.get("went") or []
+    for m in moves:
+        try:
+            if os.lstat(m[1]).st_ino == m[2]:
+                return "trash"
+        except PermissionError:
+            return "unknown"
+        except OSError:
+            pass
+    return "gone"
+
+
+def deleted():
+    """Everything Attic took off this Mac or off a drive, newest first."""
+    copies = {r["id"]: r for r in store.view()}
+    out = []
+    for e in entries():
+        moves = e.get("moves") or e.get("went") or []
+        if not (moves or e["did"] in ("trashed", "deleted", "forgotten")):
+            continue
+        now, copy = place_now(e), copies.get(e.get("id"))
+        row = {"t": e["t"], "u": e.get("u"), "name": e["name"], "category": e.get("category") or "files", "did": e["did"], "size": e.get("bytes") or e.get("freed") or 0, "now": now,
+               "paths": [tilde(m[0]) for m in moves[:200]], "more": max(0, len(moves) - 200), "canUndo": now == "trash" and can_undo(e),
+               "again": now != "back" and bool(moves) and all(os.path.lexists(m[0]) for m in moves)}
+        if copy and not copy["missing"] and not copy["bad"] and now != "back":
+            row.update(copy=copy["drive"], now="drive" if now == "gone" else now)
+        elif e["did"] == "forgotten":
+            row["copy_of"] = e.get("drive") or ""
+        out.append(row)
+    return out
+
+
+NOW = {"back": "Put back", "drive": "On a drive", "trash": "In the Trash", "gone": "Deleted for good", "unknown": "Not known"}
+
+
+def deleted_csv():
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["Deleted on", "Item", "Category", "Was at", "Size", "Bytes", "Now", "Copy on"])
+    for r in deleted():
+        for p in r["paths"] or [""]:
+            w.writerow([time.strftime("%Y-%m-%d %H:%M", time.localtime(r["t"])), r["name"], r["category"], p, human(r["size"]), r["size"], NOW[r["now"]], r.get("copy", "")])
+    return buf.getvalue()
 
 
 def undo(idents):

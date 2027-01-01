@@ -43,8 +43,8 @@ class Photos(unittest.TestCase):
         return {s["where"] + ("" if s["whole"] else "|" + s["name"]): s for s in lib.sets.values()}
 
     def test_path_says_it_all(self):
-        s = self.by_name(self.lib([("stephanie/iphone 2025-15-12/IMG_%d.png" % i,) for i in range(3)]))["stephanie/iphone 2025-15-12"]
-        self.assertEqual((s["person"], s["source"], s["year"], s["count"]), ("Stephanie", "iPhone", "2025", 3))
+        s = self.by_name(self.lib([("rosalind/iphone 2025-15-12/IMG_%d.png" % i,) for i in range(3)]))["rosalind/iphone 2025-15-12"]
+        self.assertEqual((s["person"], s["source"], s["year"], s["count"]), ("Rosalind", "iPhone", "2025", 3))
         self.assertEqual(time.strftime("%Y-%m-%d", time.localtime(s["start"])), "2025-12-15")
 
     def test_storage_words_are_not_people_or_events(self):
@@ -52,7 +52,7 @@ class Photos(unittest.TestCase):
             f = clues.folder(name)
             self.assertEqual((f["person"], f["title"]), (None, None), name)
         self.assertEqual(clues.folder("old")["person"], None)
-        self.assertEqual(clues.folder("Stephanie Cruz")["person"], "Stephanie Cruz")
+        self.assertEqual(clues.folder("Rosalind Cruz")["person"], "Rosalind Cruz")
         self.assertEqual(clues.folder("20190812")["date"], datetime.date(2019, 8, 12))
 
     def test_screenshot_time(self):
@@ -95,17 +95,17 @@ class Photos(unittest.TestCase):
         self.assertEqual(list(self.by_name(lib)), ["trip"])
 
     def test_parent_moves_as_one_and_undoes(self):
-        lib = self.lib([("old/stephanie/iphone 2025-15-12/a.png",), ("old/stephanie/tiktok/b.png",), ("old/stephanie/c.png",), ("random things/d.png",),
+        lib = self.lib([("old/rosalind/iphone 2025-15-12/a.png",), ("old/rosalind/tiktok/b.png",), ("old/rosalind/c.png",), ("random things/d.png",),
                         ("old/maria/e.png",), ("maria/f.png",), ("nsfw stuff/g.png",)])
-        with open(os.path.join(lib.root, "old/stephanie/notes.txt"), "w") as f:
+        with open(os.path.join(lib.root, "old/rosalind/notes.txt"), "w") as f:
             f.write("keep me")
         before = tree(lib.root)
         plan = lib.plan(["person"])
-        self.assertIn(("old/stephanie", "Stephanie", "folder"), [(m["from"], m["to"], m["kind"]) for m in plan["moves"]])
+        self.assertIn(("old/rosalind", "Rosalind", "folder"), [(m["from"], m["to"], m["kind"]) for m in plan["moves"]])
         r = lib.apply(Job(), plan)
         now = tree(lib.root)
         self.assertEqual(len(now), len(before))
-        for f in ("Stephanie/iphone 2025-15-12/a.png", "Stephanie/notes.txt", "random things/d.png", "maria/f.png", "NSFW/nsfw stuff/g.png"):
+        for f in ("Rosalind/iphone 2025-15-12/a.png", "Rosalind/notes.txt", "random things/d.png", "maria/f.png", "NSFW/nsfw stuff/g.png"):
             self.assertIn(f, now)
         self.assertEqual(lib.plan(["person"])["moves"], [])  # already sorted, so nothing left to do
         lib.undo(Job(), r["undo"])
@@ -140,20 +140,139 @@ class Photos(unittest.TestCase):
         self.assertEqual((s["person"], s["year"]), ("Lena Park", "2017"))
 
     def test_duplicates_keep_the_described_copy(self):
-        lib = self.lib([("stephanie/a.png",), ("stephanie/b.png",), ("stephanie/c.png",)])
+        lib = self.lib([("rosalind/a.png",), ("rosalind/b.png",), ("rosalind/c.png",)])
         for d in ("backup copy", "Downloads"):
             os.makedirs(os.path.join(lib.root, d))
         for n in "ab":
-            shutil.copy2(os.path.join(lib.root, "stephanie/%s.png" % n), os.path.join(lib.root, "backup copy/%s.png" % n))
-        shutil.copy2(os.path.join(lib.root, "stephanie/c.png"), os.path.join(lib.root, "Downloads/c.png"))
+            shutil.copy2(os.path.join(lib.root, "rosalind/%s.png" % n), os.path.join(lib.root, "backup copy/%s.png" % n))
+        shutil.copy2(os.path.join(lib.root, "rosalind/c.png"), os.path.join(lib.root, "Downloads/c.png"))
         lib.read()
         lib.find_duplicates()
         d = lib.view_duplicates()
-        self.assertEqual([(c["name"], c["keepName"]) for c in d["copies"]], [("backup copy", "stephanie")])
-        self.assertEqual([(l["name"], l["extraNames"]) for l in d["loose"]], [("stephanie/c.png", ["Downloads/c.png"])])
+        self.assertEqual([(c["name"], c["keepName"]) for c in d["copies"]], [("backup copy", "rosalind")])
+        self.assertEqual([(l["name"], l["extraNames"]) for l in d["loose"]], [("rosalind/c.png", ["Downloads/c.png"])])
         bin_, media.trash = [], lambda p: (bin_.append(p), os.remove(p))
         lib.drop_duplicates(Job(), {c["set"] for c in d["copies"]}, True)
-        self.assertEqual(tree(lib.root), ["stephanie/a.png", "stephanie/b.png", "stephanie/c.png"])
+        self.assertEqual(tree(lib.root), ["rosalind/a.png", "rosalind/b.png", "rosalind/c.png"])
+
+
+class Keys(unittest.TestCase):
+    lib = Photos.lib
+
+    """Labels on keys."""
+    def setUp(self):
+        self.l = self.lib([("DCIM/IMG_%d.png" % n, (2023, 7, 1)) for n in range(6)] + [("Party/a.png", (2022, 1, 1)), ("Party/b.png", (2022, 1, 1)), ("Trip/a.png", (2021, 1, 1)), ("Trip/Day 2/c.png", (2021, 1, 2))])
+        self.addCleanup(lambda: self.l.later and self.l.later.cancel())
+
+    def id(self, d):
+        return next(i for i, s in self.l.sets.items() if s["dir"] == d)
+
+    def files(self, d):
+        return [r[0] for r in self.l.q("select id from files where dir=? order by name", d)]
+
+    def test_send_undo_redo(self):
+        before = tree(self.l.root)
+        self.l.send("Rosa", sets=[self.id("Party")])
+        self.assertIn("Rosa/Party/a.png", tree(self.l.root))
+        pick = self.files("DCIM")[:2]
+        r = self.l.send("Rosa", files=pick)
+        self.assertEqual((r["count"], sorted(r["files"])), (2, sorted(pick)))
+        after = tree(self.l.root)
+        self.assertIn("Rosa/IMG_0.png", after)
+        self.l.unsend()
+        self.assertIn("DCIM/IMG_0.png", tree(self.l.root))
+        self.l.unsend()
+        self.assertEqual(tree(self.l.root), before)
+        with self.assertRaises(util.Problem):
+            self.l.unsend()
+        self.l.resend(), self.l.resend()
+        self.assertEqual(tree(self.l.root), after)
+        with self.assertRaises(util.Problem):
+            self.l.resend()
+        self.l.unsend()
+        self.l.send("Work", files=self.files("Trip"))
+        with self.assertRaises(util.Problem):
+            self.l.resend()  # something new was done since
+        self.l.rebuild()
+        self.assertEqual(sum(s["count"] for s in self.l.sets.values()), len(before))
+
+    def test_never_overwrites_and_halves_stay_together(self):
+        root = self.l.root
+        png(root + "/Rosa/IMG_1.png", data=b"other")
+        for n in ("IMG_1.AAE", "IMG_1.MOV"):
+            with open(root + "/DCIM/" + n, "wb") as f:
+                f.write(n.encode())
+        self.l.q("insert into files(dir, name, size, mtime, kind, ts, weak) values('DCIM', 'IMG_1.MOV', 9, 1, 'video', 1, 0)")
+        r = self.l.send("rosa", files=[self.files("DCIM")[2]])
+        self.assertEqual(r["renamed"], 1)
+        t = tree(root)
+        for n in ("IMG_1 (2).png", "IMG_1 (2).AAE", "IMG_1 (2).MOV"):
+            self.assertTrue(any(x.lower() == ("rosa/" + n).lower() for x in t), n)
+        with open(root + "/Rosa/IMG_1.png", "rb") as f:
+            self.assertEqual(f.read(), b"other")
+        self.l.send("Rosa", sets=[self.id("Party")])
+        png(root + "/Party/z.png", datetime.date(2022, 1, 1))
+        self.l.read()
+        self.l.send("Rosa", sets=[self.id("Party")])
+        self.assertIn("rosa/party (2)/z.png", [x.lower() for x in tree(root)])
+
+    def test_a_folder_with_another_collection_inside_is_not_dragged_along(self):
+        self.assertEqual({s["dir"] for s in self.l.sets.values() if s["dir"].startswith("Trip")}, {"Trip", "Trip/Day 2"})
+        self.l.send("Rosa", sets=[self.id("Trip")])
+        t = tree(self.l.root)
+        self.assertIn("Trip/Day 2/c.png", t)
+        self.assertIn("Rosa/Trip/a.png", t)
+        with self.assertRaisesRegex(util.Problem, "Already in"):
+            self.l.rebuild()
+            self.l.send("Rosa", sets=[self.id("Rosa/Trip")])
+
+    def test_old_undo_notes_are_forgotten_but_sorts_are_kept(self):
+        for d in ("Party", "Trip"):
+            self.l.send("Rosa", files=self.files(d)[:1])
+        self.assertEqual(len(self.l.history()), 2)
+        self.l.forget_old(1)
+        self.assertEqual(len(self.l.history()), 1)
+
+    def test_browse_shows_what_is_there(self):
+        root = self.l.root
+        with open(root + "/Trip/notes.txt", "w") as f:
+            f.write("x")
+        os.makedirs(root + "/Empty")
+        os.symlink("/", root + "/Trip/out")
+        top = {i["name"]: i for i in self.l.browse()["items"]}
+        self.assertEqual({n: i["count"] for n, i in top.items()}, {"DCIM": 6, "Party": 2, "Trip": 2, "Empty": 0})
+        trip = {i["name"]: i for i in self.l.browse("Trip")["items"]}
+        self.assertEqual(sorted(trip), ["Day 2", "a.png", "notes.txt"])
+        self.assertTrue(trip["a.png"]["id"] and "id" not in trip["notes.txt"])
+        self.assertEqual(self.l.browse("Trip/Gone/Deeper")["dir"], "Trip")
+        self.assertEqual(self.l.browse("../../etc")["dir"], "")
+        with self.assertRaises(util.Problem):
+            self.l.browse("Trip/out")
+        with self.assertRaises(util.Problem):
+            self.l.send(None, files=self.files("Party"), into="Trip/out")
+
+    def test_folders_move_whole_and_come_back(self):
+        root, before = self.l.root, tree(self.l.root)
+        png(root + "/Party/Trip/old.png", data=b"other")
+        r = self.l.send(None, folders=["Trip", "Trip/Day 2"], files=self.files("Trip") + self.files("DCIM")[:1], into="Party")
+        self.assertEqual((r["count"], r["renamed"]), (3, 1))
+        t = tree(root)
+        for f in ("Party/Trip (2)/a.png", "Party/Trip (2)/Day 2/c.png", "Party/Trip/old.png", "Party/IMG_0.png"):
+            self.assertIn(f, t)
+        for bad in ({"folders": ["Party"], "into": "Party/Trip (2)"}, {"folders": ["DCIM"], "into": ""}, {"folders": [""], "into": "Party"}, {"folders": ["DCIM"], "into": "Nowhere"}):
+            with self.assertRaises(util.Problem):
+                self.l.send(None, **bad)
+        self.l.send(None, files=self.files("Party")[:1], into="")
+        self.assertIn(os.path.basename(root), self.l.history()[0]["label"])
+        self.l.unsend(), self.l.unsend()
+        os.remove(root + "/Party/Trip/old.png"), os.rmdir(root + "/Party/Trip")
+        self.assertEqual(tree(root), before)
+
+    def test_labels(self):
+        self.assertEqual(media.set_keys({"S": " Rosa ", "1": "../Family//Rosa"})["keys"], {"1": "Family/Rosa", "s": "Rosa"})
+        for bad in ({"ss": "x"}, {"s": " "}, {"s": "Attic"}, {"!": "x"}):
+            with self.assertRaises(util.Problem):
+                media.set_keys(bad)
 
 
 if __name__ == "__main__":

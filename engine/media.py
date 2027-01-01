@@ -12,7 +12,7 @@ from util import SUPPORT, Problem, clean_name, in_cloud_only, personal, read_jso
 
 HOMEDIR = os.path.join(SUPPORT, "photos")
 os.makedirs(HOMEDIR, exist_ok=True)
-CODE = {".git", "package.json", "node_modules", "Cargo.toml", "pyproject.toml", "requirements.txt", "go.mod", "composer.json", "Package.swift", "pubspec.yaml", "Podfile", "pyvenv.cfg", "_catalog"}
+CODE = {".git", "package.json", "node_modules", "Cargo.toml", "pyproject.toml", "requirements.txt", "go.mod", "composer.json", "Package.swift", "pubspec.yaml", "Podfile", "pyvenv.cfg", "_catalog", ".attic.json"}
 PACKAGES = (".app", ".photoslibrary", ".lrdata", ".lrlibrary", ".aplibrary", ".fcpbundle", ".imovielibrary", ".tvlibrary", ".musiclibrary", ".xcodeproj", ".bundle", ".framework", ".logicx", ".band")
 FIELDS = ("person", "event", "category", "nsfw", "private")
 LEVELS = ("person", "year", "event", "category", "source", "type")
@@ -151,7 +151,8 @@ class Library:
             create table if not exists edits(key text primary key, data text);
             create index if not exists face_file on faces(file); create index if not exists face_person on faces(person);
         """)
-        self.lock = threading.RLock()
+        self.lock, self.moving, self.later = threading.RLock(), threading.RLock(), None
+        self.undone = []  # label moves taken back, for Redo
         self.sets, self.order, self.members = {}, [], {}
         self.version, self.busy, self.stop = 0, None, threading.Event()
         self.progress, self.note, self.dupes = {}, "", None
@@ -896,7 +897,7 @@ class Library:
                 failed += 1
         return failed
 
-    def after_moves(self, steps):
+    def after_moves(self, steps, rebuild=True):
         """Update what is known without reading any file again."""
         edits = {k: v for k, v in self.q("select key, data from edits")}
         with self.lock:
@@ -914,7 +915,8 @@ class Library:
                     self.db.execute("update or replace files set dir=?, name=? where dir=? and name=?", (os.path.dirname(b), os.path.basename(b), os.path.dirname(a), os.path.basename(a)))
             self.db.commit()
         self.dupes = None
-        self.rebuild()
+        if rebuild:
+            self.rebuild()
 
     def undo(self, job, ident):
         log = os.path.join(HOMEDIR, "moves", clean_name(ident) + ".json")
@@ -928,12 +930,204 @@ class Library:
             raise Problem("%d items could not go back because something else is in their place." % failed)
         os.remove(log)
 
+    # ----- labels on keys: one press moves what is under the mouse
+
+    def inside(self, rel):
+        """A folder of this library, as a path relative to its top. Anything else is refused."""
+        rel = os.path.normpath("/" + str(rel))[1:]
+        p = self.path(rel)
+        if os.path.realpath(p) != os.path.join(os.path.realpath(self.root), rel).rstrip("/") and os.path.isdir(p):
+            raise Problem("That folder is outside your photos.")
+        return rel
+
+    def browse(self, rel=""):
+        """What a folder holds, the way Finder shows it. Uses what is known already, so only the folder itself is read."""
+        rel = self.inside(rel)
+        while rel and not os.path.isdir(self.path(rel)):
+            rel = os.path.dirname(rel)  # moved away meanwhile: show the nearest folder that is still there
+        mine = {n: r for n, *r in self.q("select name, id, kind, size, ts, w, h, seconds from files where dir=?", rel)}
+        hush = {f for i, s in list(self.sets.items()) if s["nsfw"] or s["private"] or s["unsure"] for f in self.members.get(i, ())}
+        at, below = rel + "/" if rel else "", collections.defaultdict(lambda: [0, 0])
+        for d, n, size in self.q("select dir, count(*), sum(size) from files where substr(dir, 1, ?)=? and dir<>? group by dir", len(at), at, rel):
+            b = below[d[len(at):].split("/")[0]]
+            b[0], b[1] = b[0] + n, b[1] + size
+        out = []
+        try:
+            found = list(os.scandir(self.path(rel)))
+        except OSError:
+            raise Problem("%s cannot be opened right now." % (rel or tilde(self.root)))
+        for e in found:
+            if e.name.startswith(".") or e.is_symlink():
+                continue
+            try:
+                st = e.stat()
+                if e.is_dir():
+                    if not e.name.lower().endswith(PACKAGES):
+                        out.append({"name": e.name, "dir": at + e.name, "count": below[e.name][0], "size": below[e.name][1], "date": st.st_mtime})
+                elif e.name in mine:
+                    i, kind, size, ts, w, h, seconds = mine[e.name]
+                    out.append({"name": e.name, "id": i, "kind": kind, "size": size, "date": ts, "w": w, "h": h, "seconds": seconds, "hush": i in hush})
+                else:
+                    out.append({"name": e.name, "size": st.st_size, "date": st.st_mtime})
+            except OSError:
+                continue
+        return {"dir": rel, "items": out}
+
+    def send(self, label, sets=(), files=(), folders=(), into=None):
+        """Move collections, folders and single files into a labelled folder, or into one that exists. Never replaces anything: a taken name gets a number."""
+        label = label_path(label) if into is None else self.inside(into)
+        if into is not None and not os.path.isdir(self.path(label)):
+            raise Problem("That folder is no longer there.")
+        with self.moving:
+            if not os.path.isdir(self.root):
+                raise Problem("%s is not connected." % tilde(self.root))
+            steps, gone, count, renamed, stay = [], [], 0, 0, 0
+            taken, at = set(), label.lower()
+
+            def free(rel):
+                return rel.lower() not in taken and not os.path.lexists(self.path(rel))
+            moved = []
+            for d in sorted({self.inside(f) for f in folders}, key=len):
+                if any(d.startswith(m + "/") for m in moved):
+                    continue  # goes along with the folder it is in
+                inside = [r for r in self.q("select id from files where dir=? or substr(dir, 1, ?)=?", d, len(d) + 1, d + "/")]
+                if not d or not inside or os.path.dirname(d).lower() == at or (at + "/").startswith(d.lower() + "/"):
+                    stay += 1  # nothing known in it, already there, or it would go into itself
+                    continue
+                name, n = os.path.basename(d), 2
+                to = os.path.join(label, name)
+                while not free(to):
+                    to, n = os.path.join(label, "%s (%d)" % (name, n)), n + 1
+                renamed += n > 2
+                taken.add(to.lower())
+                moved.append(d)
+                steps.append([d, to])
+                gone += [r[0] for r in inside]
+                count += len(inside)
+            for i in dict.fromkeys(sets):
+                s = self.sets.get(i)
+                if not s:
+                    stay += 1
+                    continue
+                d = s["dir"]
+                if s["whole"] and ((d + "/").lower().startswith(at + "/") or (at + "/").startswith(d.lower() + "/")):
+                    stay += 1  # already in there, or the label is a folder inside it
+                    continue
+                name = os.path.basename(d) if s["whole"] else clean_name(" ".join(filter(None, [s["name"], s["event"], s["source"] if s["source"] and s["source"] not in s["name"] else None])))
+                to, n = os.path.join(label, name), 2
+                while not free(to):
+                    to, n = os.path.join(label, "%s (%d)" % (name, n)), n + 1
+                renamed += n > 2
+                taken.add(to.lower())
+                alone = s["whole"] and not any(o["dir"].startswith(d + "/") for k, o in self.sets.items() if k != i)
+                steps += [[d, to]] if alone else self.file_steps(i, to)
+                gone += self.members.get(i, [])
+                count += s["count"]
+            rows, listings = self.q("select id, dir, name from files where id in (%s)" % ",".join(str(int(f)) for f in files)) if files else [], {}
+            done = set()
+            for i, d, name in rows:
+                if (d, name) in done or any((d + "/").startswith(m + "/") for m in moved):
+                    continue
+                if d.lower() == at:
+                    stay += 1
+                    continue
+                if d not in listings:
+                    listings[d] = collections.defaultdict(list)
+                    for n in os.listdir(self.path(d)) if os.path.isdir(self.path(d)) else []:
+                        listings[d][n.split(".")[0].lower()].append(n)
+                stem = name.split(".")[0]
+                # Edits, tags and the moving half of a Live Photo go along. Another photo that only shares the name does not.
+                ext = lambda n: n.rsplit(".", 1)[-1].lower()
+                mine = [n for n in listings[d][stem.lower()] if n == name or ext(n) in ("aae", "xmp", "json", "thm") or (ext(n) in clues.VIDEOS) != (ext(name) in clues.VIDEOS)]
+                k, tail = 1, ""
+                while not all(free(os.path.join(label, n[:len(stem)] + tail + n[len(stem):])) for n in mine):
+                    k += 1
+                    tail = " (%d)" % k
+                renamed += k > 1
+                for n in mine:
+                    to = os.path.join(label, n[:len(stem)] + tail + n[len(stem):])
+                    taken.add(to.lower())
+                    steps.append([os.path.join(d, n), to])
+                    done.add((d, n))
+                ids = [r[0] for n in mine for r in self.q("select id from files where dir=? and name=?", d, n)]
+                gone += ids
+                count += len(ids)
+            if not steps:
+                raise Problem("Already in %s." % (label or os.path.basename(self.root)) if stay else "That is no longer there.")
+            ident = "key-" + uuid.uuid4().hex[:12]
+            write_json(os.path.join(HOMEDIR, "moves", ident + ".json"), {"id": ident, "root": self.root, "when": time.time(), "count": count, "collections": len(sets), "steps": steps, "label": label or os.path.basename(self.root)})
+            self.undone = []
+            self.forget_old()
+            failed = self.run_steps(Quiet, steps)
+            self.after_moves(steps, False)
+            out = set(gone)
+            with self.lock:
+                for i in [i for i, m in self.members.items() if out & set(m)]:
+                    left = [f for f in self.members[i] if f not in out]
+                    if left:
+                        self.members[i] = left
+                        self.sets[i] = dict(self.sets[i], count=len(left), cover=[f for f in self.sets[i]["cover"] if f not in out] or left[:1])
+                    else:
+                        del self.members[i], self.sets[i]
+                        self.order.remove(i)
+            self.regroup()
+            return {"id": ident, "count": count, "to": label or os.path.basename(self.root), "renamed": renamed, "failed": failed, "stay": stay, "files": gone}
+
+    def forget_old(self, keep=300):
+        """Hours of sorting by key would leave thousands of undo notes. The latest few hundred are enough."""
+        folder = os.path.join(HOMEDIR, "moves")
+        old = sorted((n for n in os.listdir(folder) if n.startswith("key-")), key=lambda n: -os.stat(os.path.join(folder, n)).st_mtime)[keep:]
+        for n in old:
+            os.remove(os.path.join(folder, n))
+
+    def regroup(self):
+        """Work out the collections again once the keys have been quiet for a moment."""
+        if self.later:
+            self.later.cancel()
+
+        def now():
+            with self.moving:
+                self.rebuild()
+        self.later = threading.Timer(2.5, now)
+        self.later.daemon = True
+        self.later.start()
+
+    def unsend(self):
+        """Take back the latest label move. Press again for the one before."""
+        with self.moving:
+            last = next(iter(self.history()), None)
+            if not last:
+                raise Problem("There is nothing to undo.")
+            if not last["label"]:
+                raise Problem("The last thing you did here was a sort. Use its Undo button.")
+            entry = read_json(os.path.join(HOMEDIR, "moves", last["id"] + ".json"), None)
+            self.undo(Quiet, last["id"])
+            self.undone.append(entry)
+            return {"label": entry["label"], "count": entry["count"], "redo": len(self.undone)}
+
+    def resend(self):
+        """Do again what was just taken back."""
+        with self.moving:
+            if not self.undone:
+                raise Problem("There is nothing to redo.")
+            entry = dict(self.undone[-1], when=time.time())
+            steps = [s for s in entry["steps"] if os.path.lexists(self.path(s[0])) and not os.path.lexists(self.path(s[1]))]
+            if not steps:
+                self.undone.pop()
+                raise Problem("Those pictures have moved since, so it cannot be redone.")
+            entry["steps"] = steps
+            write_json(os.path.join(HOMEDIR, "moves", entry["id"] + ".json"), entry)
+            self.undone.pop()
+            failed = self.run_steps(Quiet, steps)
+            self.after_moves(steps)
+            return {"label": entry["label"], "count": entry["count"], "failed": failed, "redo": len(self.undone)}
+
     def history(self):
         folder, out = os.path.join(HOMEDIR, "moves"), []
         for n in os.listdir(folder) if os.path.isdir(folder) else []:
             e = read_json(os.path.join(folder, n), None)
             if e and e.get("root") == self.root:
-                out.append({k: e[k] for k in ("id", "when", "count", "collections")})
+                out.append(dict({k: e[k] for k in ("id", "when", "count", "collections")}, label=e.get("label")))
         return sorted(out, key=lambda e: -e["when"])[:8]
 
     # ----- running a pass in the background
@@ -971,6 +1165,37 @@ class Library:
         return {"root": tilde(self.root), "connected": os.path.isdir(self.root), "version": self.version, "busy": self.busy, "progress": self.progress, "note": self.note,
                 "files": sum(x["count"] for x in s), "size": sum(x["size"] for x in s), "collections": len(self.sets), "unlooked": sum(1 for x in s if not x["looked"]),
                 "unclear": len(self.unclear(online)) if not self.busy else 0, "history": self.history()}
+
+
+class Quiet:
+    """Stands in for a job when a move is small enough to just do."""
+    stage, part = "", 0
+
+    @staticmethod
+    def check():
+        pass
+
+
+def label_path(text):
+    """A label is a folder name, or a few with slashes between them."""
+    parts = [clean_name(p.strip().lstrip("."))[:60] for p in str(text).split("/") if p.strip().strip(".")][:3]
+    if not parts:
+        raise Problem("Give the label a name.")
+    if any(p.lower() in ("attic", "library", "applications") or p.lower().endswith(PACKAGES) for p in parts):
+        raise Problem("Attic does not look for photos in a folder called %s. Pick another name." % parts[-1])
+    return "/".join(parts)
+
+
+def set_keys(keys):
+    """{"s": "Rosa", "1": "Screenshots"}: one letter or digit per label."""
+    out = {}
+    for k, v in keys.items():
+        k = str(k).lower()
+        if not re.match(r"^[0-9a-z]$", k):
+            raise Problem("Use one letter or digit for each label.")
+        out[k] = label_path(v)
+    settings.set(photoKeys=dict(sorted(out.items())))
+    return {"keys": settings.get("photoKeys")}
 
 
 def covered_chain(d, covered):

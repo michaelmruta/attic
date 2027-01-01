@@ -2,7 +2,7 @@
 import hashlib, json, os, plistlib, re, struct, threading, time
 from concurrent.futures import ThreadPoolExecutor
 import makers, models
-from util import (APPS_DIR, DAY, GB, HOME, SUPPORT, Problem, du, h, now, read_json, run, running_paths, settings,
+from util import (APPS_DIR, DAY, GB, HOME, SUPPORT, Problem, du, h, is_attic, now, read_json, run, running_paths, settings,
                   tilde, write_json)
 
 MB = 1024 ** 2
@@ -206,7 +206,7 @@ def scan_projects(containers):
         containers.append(root)
         for e in ls(root):
             if e.is_dir(follow_symlinks=False) and not e.name.endswith((".app", ".photoslibrary")):
-                if os.path.exists(os.path.join(e.path, "_catalog/attic.json")):
+                if is_attic(e.path):
                     continue
                 if is_container(e.path, depth + 1):
                     visit(e.path, depth + 1)
@@ -248,7 +248,7 @@ def scan_files(containers):
     for name in ("Downloads", "Documents", "Movies", "Music", "Pictures"):
         for e in ls(h(name)):
             if e.is_symlink() or e.name in ("ComfyUI", "_organize-log.tsv") or e.name.lower().endswith(UNFINISHED) \
-                    or os.path.exists(os.path.join(e.path, "_catalog/attic.json")):
+                    or is_attic(e.path):
                 continue
             if name in ("Music", "Movies", "Pictures") and not e.is_dir() and e.stat().st_size < 20 * MB:
                 continue

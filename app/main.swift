@@ -175,7 +175,7 @@ func add(_ title: String, _ entries: [(String, String, String)]) {
 }
 add("Attic", [("Settings…", "openSettings:", ","), ("Hide Attic", "hide:", "h"), ("Quit Attic", "terminate:", "q")])
 add("Go", [("Find…", "openFind", "k"), ("Clean Up", "openClean", "")])
-add("Edit", [("Undo", "undo:", "z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")])
+add("Edit", [("Undo", "undo:", "z"), ("Redo", "redo:", "Z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")])
 add("Window", [("Minimize", "performMiniaturize:", "m"), ("Close", "performClose:", "w")])
 app.mainMenu = menu
 let delegate = App()

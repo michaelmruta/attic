@@ -1,6 +1,6 @@
 "use strict";
 /* The Photos tab. Collections are the unit: one card is one folder, or one day from a storage folder such as DCIM. */
-let ph = null, sets = [], people = [], dupes = null, phVersion = -1, filter = {}, shown = 120, showHidden = false, phTimer, phQuery = "";
+let ph = null, sets = [], people = [], dupes = null, phVersion = -1, filter = {}, shown = 240, showHidden = false, phTimer, phQuery = "";
 const psel = new Set();
 const KIND = {person: "Person", year: "Year", event: "Event", category: "Category", source: "App or device", type: "Type"};
 const pic = (f, s) => el("img", {src: `/photo?f=${f}&s=${s || 240}`, alt: "", loading: "lazy"});
@@ -13,16 +13,18 @@ function openPhotos() { clearTimeout(phTimer); pollPhotos(); }
 async function pollPhotos() {
   if (view !== "photos") return;
   try {
+    const before = sendCount;
     ph = await api("/api/photos");
-    if (ph.root && ph.version !== phVersion && !(ph.busy === "read" && sets.length === 0 && ph.files === 0)) {
+    if (!sending && ph.root && ph.version !== phVersion && !(ph.busy === "read" && sets.length === 0 && ph.files === 0)) {
       const d = await api("/api/photos/sets");
+      if (before !== sendCount) { phTimer = setTimeout(pollPhotos, 300); return; }  // something moved meanwhile, ask again
       sets = d.sets; people = d.people; phVersion = d.version;
       const ids = new Set(sets.map(s => s.id));
       for (const i of psel) if (!ids.has(i)) psel.delete(i);
       if (filter.dupes) dupes = (await api("/api/photos/dupes")).dupes;
       drawSide(); drawGrid(); drawPhFoot();
     }
-    drawTop();
+    drawTop(); drawKeys();
   } catch (e) { toast(e.message); }
   clearTimeout(phTimer);
   phTimer = setTimeout(pollPhotos, ph?.busy || ph?.jobs.some(j => j.state !== "done") ? 1200 : 5000);
@@ -32,7 +34,11 @@ const runStep = (what, extra) => act(() => api("/api/photos/run", {what, ...extr
 
 function drawTop() {
   const pick = path => act(async () => { const r = await api("/api/photos/choose", path ? {path} : {}); if (r.chosen) { sets = []; people = []; phVersion = -1; psel.clear(); filter = {}; drawSide(); drawGrid(); ph = await api("/api/photos"); if (!ph.files) await api("/api/photos/run", {what: "read"}); } });
-  $("ph-main").hidden = $("ph-foot").hidden = !ph.root;
+  document.body.classList.toggle("picfull", !!ui.picFull && !!ph.root);
+  $("photos").classList.toggle("bare", !ph.root); $("photos").classList.toggle("noside", ui.picSide === false);
+  for (const i of ["ph-side", "ph-grid", "ph-foot"]) $(i).hidden = !ph.root;
+  $("photos").style.setProperty("--pic", (ui.picSize || 170) + "px");
+  if (document.activeElement?.closest("#ph-top select, #ph-top input[type=range]")) return;  // do not pull a control away while it is used
   if (!ph.root) {
     return put("ph-top", el("h1", {}, "Photos"), el("p", {class: "lead", style: "margin:0"}, "Sort a large collection by person, event, date, category or app. Attic goes by folders, names and dates first, and only looks at pictures when those are not enough. Everything stays on this Mac."),
       el("div", {class: "go", style: "margin:0;flex-wrap:wrap"}, el("button", {class: "primary big", onclick: pick()}, "Choose a folder or drive"), ...state.volumes.map(v => el("button", {onclick: pick(v.path)}, v.name)),
@@ -43,15 +49,19 @@ function drawTop() {
   const status = (what, idle) => el("small", {}, busy === what ? `${p.text}${p.done ? `, ${p.done.toLocaleString()}${p.total ? " of " + Math.max(p.total, p.done).toLocaleString() : ""}` : ""}` : idle);
   const go = (what, label, disabled, extra) => busy === what ? el("button", {onclick: act(() => api("/api/photos/stop", {}))}, "Pause") : el("button", {disabled: off || disabled, onclick: () => runStep(what, extra?.())}, label);
   const how = ui.lookHow || "some";
+  const step = (what, title, idle, button) => el("li", {class: busy === what ? "now" : "", title: `${title}. ${idle}`}, el("div", {}, status(what, idle), bar(what)), button);
   put("ph-top",
-    el("div", {class: "title"}, el("div", {}, el("h1", {}, ph.root), el("p", {}, ph.connected ? "" : "Not connected. You can browse, but not sort. ", ph.files ? `${count(ph.files, "photo or video", "photos and videos")} in ${count(ph.collections, "collection")}, ${size(ph.size)}.` : busy ? "Reading for the first time." : "No photos or videos found here.", ph.note ? " " + ph.note : "")),
-      el("button", {disabled: !!busy, onclick: pick()}, "Change folder")),
+    el("button", {class: "quiet", "aria-pressed": String(ui.picSide !== false), title: "Show or hide the sidebar", "aria-label": "Sidebar", onclick: () => { remember({picSide: ui.picSide === false}); drawTop(); }}, el("span", {class: "sideicon"})),
+    el("div", {class: "where"}, el("button", {title: `${ph.root}. Click to change folder`, disabled: !!busy, onclick: pick()}, ph.root.split("/").pop()), el("small", {}, !ph.connected ? "Not connected" : ph.files ? `${ph.files.toLocaleString()} in ${count(ph.collections, "collection")}, ${size(ph.size)}` : busy ? "Reading" : "No photos or videos found"), ph.note ? el("small", {class: "alert"}, ph.note) : null),
     el("ol", {class: "steps"},
-      el("li", {class: busy === "read" ? "now" : ""}, el("div", {}, el("b", {}, "Read the clues"), status("read", "Folders, names, dates, apps and tags"), bar("read")), go("read", ph.files ? "Read again" : "Start")),
-      el("li", {class: busy === "look" ? "now" : ""}, el("div", {}, el("b", {}, "Look at pictures"), status("look", ph.unlooked ? `${count(ph.unlooked, "collection")} not looked at yet` : "Faces, scenes and NSFW"), bar("look"),
-        busy === "look" ? null : el("select", {"aria-label": "How many pictures to look at", onchange: e => remember({lookHow: e.target.value})},
-          [["some", "8 per collection"], ["more", "30 per collection"], ["all", "Every picture"]].map(([v, t]) => el("option", {value: v, selected: v === how}, t)))), go("look", "Look", !ph.files, () => ({how: ui.lookHow || "some"}))),
-      el("li", {class: busy === "ask" ? "now" : ""}, el("div", {}, el("b", {}, "Ask AI about the rest"), status("ask", !ph.ai ? "Needs Ollama or Claude, see Settings" : ph.unclear ? `${count(ph.unclear, "collection")} still unclear, about ${Math.max(1, Math.round(ph.unclear * 6 / 60))} min` : "Nothing unclear right now"), bar("ask")), busy === "ask" || !CLAUDE[ph.ai] ? go("ask", "Ask", !ph.ai || !ph.unclear) : el("button", {disabled: off || !ph.unclear, onclick: askClaude}, "Ask Claude"))));
+      step("read", "Read the clues", "Folders, names, dates, apps and tags", go("read", ph.files ? "Read again" : "Read")),
+      step("look", "Look at pictures", ph.unlooked ? `${count(ph.unlooked, "collection")} not looked at yet` : "Faces, scenes and NSFW", [busy === "look" ? null : el("select", {"aria-label": "How many pictures to look at", onchange: e => { remember({lookHow: e.target.value}); e.target.blur(); }},
+        [["some", "8 each"], ["more", "30 each"], ["all", "Every one"]].map(([v, t]) => el("option", {value: v, selected: v === how}, t))), go("look", "Look", !ph.files, () => ({how: ui.lookHow || "some"}))]),
+      step("ask", "Ask AI about the rest", !ph.ai ? "Needs Ollama or Claude, see Settings" : ph.unclear ? `${count(ph.unclear, "collection")} still unclear, about ${Math.max(1, Math.round(ph.unclear * 6 / 60))} min` : "Nothing unclear right now", busy === "ask" || !CLAUDE[ph.ai] ? go("ask", "Ask AI", !ph.ai || !ph.unclear) : el("button", {disabled: off || !ph.unclear, onclick: askClaude}, "Ask Claude"))),
+    viewSwitch(),
+    el("input", {type: "range", min: 90, max: 360, step: 10, value: String(ui.picSize || 170), title: "Picture size", "aria-label": "Picture size", oninput: e => $("photos").style.setProperty("--pic", e.target.value + "px"), onchange: e => { remember({picSize: +e.target.value}); e.target.blur(); }}),
+    el("button", {class: "quiet change", disabled: !!busy, onclick: pick()}, "Change folder"),
+    el("button", {"aria-pressed": String(!!ui.picFull), title: "Hide the menus to see more pictures", onclick: () => { remember({picFull: !ui.picFull}); drawTop(); }}, ui.picFull ? "Show menus" : "Full view"));
 }
 
 function askClaude() {
@@ -70,27 +80,29 @@ function current() {
   return sets.filter(s => t.every(f => f(s)) && (!q || [s.where, s.name, s.person, s.event, s.category, s.source, s.year].join(" ").toLowerCase().includes(q)));
 }
 function setFilter(k, v) {
+  if (k !== "dupes" && finder()) remember({phView: "sets"});  // names in the sidebar are about collections, not folders
   const same = k in filter && filter[k] === v;
   filter = same || k === "" ? {} : {[k]: v};
-  shown = 120; $("ph-grid").scrollTop = 0;
+  shown = 240; $("ph-grid").scrollTop = 0;
   if (k === "dupes" && !same) return act(async () => { dupes = (await api("/api/photos/dupes")).dupes; drawSide(); drawGrid(); drawPhFoot(); })();
   drawSide(); drawGrid(); drawPhFoot();
 }
 function drawSide() {
   const top = $("ph-side").scrollTop;
-  const line = (k, v, label, n, img) => el("button", {"aria-pressed": String(k in filter && filter[k] === v), onclick: () => setFilter(k, v)}, img, el("span", {}, label), el("span", {class: "n"}, n.toLocaleString()));
+  const listed = new Set(), line = (k, v, label, n, img) => { if (k in KIND && v) listed.add(asLabel(v).toLowerCase()); return el("button", {...(k in KIND && v ? {"data-label": v, title: "Point here and press a letter or digit to give it that key"} : {}), "aria-pressed": String(k in filter && filter[k] === v), onclick: () => setFilter(k, v)}, ((c = k in KIND && v && labelKey(v)) => el("kbd", {class: c ? "" : "none"}, c ? c.toUpperCase() : ""))(), img, el("span", {}, label), el("span", {class: "n"}, n.toLocaleString())); };
   const tally = k => { const m = new Map(); for (const s of sets) if (s[k]) m.set(s[k], (m.get(s[k]) || 0) + 1); return [...m]; };
   const block = (title, k, rows, max = 12) => rows.length ? [el("h2", {}, title), ...rows.slice(0, filter["more_" + k] ? 999 : max).map(([v, n]) => line(k, v, v, n)),
     rows.length > max && !filter["more_" + k] ? el("button", {onclick: () => { filter["more_" + k] = true; drawSide(); }}, el("span", {}, `${rows.length - max} more`)) : null] : [];
   const byCount = k => tally(k).sort((a, b) => b[1] - a[1]), who = new Map(people.filter(p => p.name).map(p => [p.name, p])), strangers = people.filter(p => !p.name);
   const n = f => sets.filter(f).length;
-  put("ph-side", el("input", {type: "search", placeholder: "Filter", value: phQuery, "aria-label": "Filter collections", style: "width:100%;margin-bottom:10px", oninput: e => { phQuery = e.target.value; shown = 120; drawGrid(); drawPhFoot(); }}),
+  const top3 = [el("input", {type: "search", placeholder: "Filter", value: phQuery, "aria-label": "Filter collections", style: "width:100%;margin-bottom:10px", oninput: e => { phQuery = e.target.value; shown = 240; drawGrid(); drawPhFoot(); }}),
     line("", "", "All collections", sets.length), line("dupes", true, "Duplicates", 0), n(s => s.nsfw) ? line("nsfw", true, "NSFW", n(s => s.nsfw)) : null, n(s => s.private) ? line("private", true, "Private", n(s => s.private)) : null,
     n(s => s.unsure) ? line("unsure", true, "Possibly NSFW", n(s => s.unsure)) : null,
-    el("h2", {}, "People"), byCount("person").map(([v, c]) => line("person", v, v, c, who.has(v) ? face(who.get(v).face) : null)), line("person", null, "Nobody in particular", n(s => !s.person)),
+  ], rest = [el("h2", {}, "People"), byCount("person").map(([v, c]) => line("person", v, v, c, who.has(v) ? face(who.get(v).face) : null)), line("person", null, "Nobody in particular", n(s => !s.person)),
     strangers.length ? [el("h2", {}, "Who is this?"), el("div", {class: "faces"}, strangers.slice(0, 24).map(p => el("button", {title: `In ${count(p.pictures, "picture")}`, "aria-label": `Name this person, in ${p.pictures} pictures`, onclick: () => askName(p)}, face(p.face))))] : null,
     block("Year", "year", tally("year").sort((a, b) => b[0] - a[0])), block("Category", "category", byCount("category")), block("App or device", "source", byCount("source")),
-    block("Event", "event", byCount("event")), block("Type", "type", byCount("type")));
+    block("Event", "event", byCount("event")), block("Type", "type", byCount("type"))];
+  put("ph-side", top3, keySection(listed), rest);
   $("ph-side").querySelectorAll("button .n").forEach(x => { if (x.textContent === "0") x.textContent = ""; });
   $("ph-side").scrollTop = top;
 }
@@ -98,45 +110,50 @@ function drawSide() {
 /* ---------- cards ---------- */
 function card(s) {
   const on = psel.has(s.id), about = [s.person, s.event && shortName(s) !== s.event ? s.event : null, s.category !== s.type ? s.category : null, s.source && s.source !== s.category ? s.source : null].filter(Boolean);
-  return el("article", {class: "card" + (on ? " on" : "") + (s.nsfw || s.private || s.unsure ? " hush" : "")},
+  return el("article", {"data-set": s.id, ondblclick: e => { if (!e.target.matches("input")) openSet(s); }, class: "card" + (on ? " on" : "") + (s.nsfw || s.private || s.unsure ? " hush" : "")},
     el("input", {type: "checkbox", checked: on, "aria-label": `Pick ${s.name}`, onchange: e => { toggle(psel, [s.id], e.target.checked); e.target.parentNode.classList.toggle("on", e.target.checked); drawPhFoot(); }}),
-    el("button", {class: "pics" + (s.cover.length < 3 ? " one" : ""), "aria-label": `Open ${s.name}`, onclick: () => openSet(s)}, s.cover.slice(0, s.cover.length < 3 ? 1 : 4).map(f => pic(f))),
-    el("span", {class: "text"}, el("b", {}, shortName(s)), s.whole && s.where !== s.name ? el("small", {}, s.where) : s.whole ? null : el("small", {}, `From ${s.where === "." ? "the top folder" : s.where}`),
-      el("small", {}, `${span(s)}, ${count(s.count, "file")}`), about.map(a => el("span", {class: "tag"}, a)), s.nsfw ? el("span", {class: "tag cango"}, "NSFW") : null, s.private ? el("span", {class: "tag cango"}, "Private") : null));
+    el("button", {class: "pics" + (s.cover.length < 3 ? " one" : s.cover.length === 3 ? " three" : ""), "aria-label": `Open ${s.name}`, title: "Double-click to open", onclick: e => { if (!e.detail) openSet(s); }}, s.cover.slice(0, s.cover.length < 3 ? 1 : 4).map(f => pic(f))),
+    el("span", {class: "text", title: [setName(s), span(s), count(s.count, "file"), ...about].join("\n")}, el("b", {}, shortName(s)), el("small", {}, `${span(s)}, ${s.count.toLocaleString()}`),
+      about.length || s.nsfw || s.private ? el("small", {class: "about"}, [s.nsfw ? "NSFW" : "", s.private ? "Private" : "", ...about].filter(Boolean).join(", ")) : null));
 }
 function drawGrid() {
   $("ph-grid").classList.toggle("show-hidden", showHidden);
+  $("ph-grid").classList.toggle("finder", finder());
   if (filter.dupes) return drawDupes();
+  if (finder()) return drawFinder();
   const list = current();
   put("ph-grid", list.length ? el("div", {class: "cards"}, list.slice(0, shown).map(card)) : el("p", {class: "empty"}, sets.length ? "No collection matches." : ph?.busy ? "Collections appear when the clues have been read." : "Nothing here yet."),
     list.length > shown ? el("button", {style: "margin-top:16px", onclick: () => { shown += 240; drawGrid(); }}, `Show more (${list.length - shown} left)`) : null);
 }
 function drawPhFoot() {
   if (filter.dupes) return put("ph-foot", el("span", {class: "sum"}, "Each extra is compared byte for byte with the copy that stays before it goes to the Trash."));
+  if (finder()) return finderFoot();
   const c = sets.filter(s => psel.has(s.id)), list = current(), last = ph?.history[0];
   const hidden = sets.some(s => s.nsfw || s.private || s.unsure) ? el("button", {class: "quiet", onclick: () => { showHidden = !showHidden; drawGrid(); drawPhFoot(); }}, showHidden ? "Blur private" : "Show blurred") : null;
   put("ph-foot", c.length ? [el("span", {class: "sum"}, el("b", {}, `${count(c.length, "collection")}, ${count(sum(c, s => s.count), "file")}, ${size(sum(c, s => s.size))}`), " ", el("button", {class: "quiet", onclick: () => { psel.clear(); drawGrid(); drawPhFoot(); }}, "Clear")),
-    hidden, el("button", {disabled: !!ph.busy || !ph.connected, onclick: () => runStep("look", {ids: c.map(s => s.id)})}, "Look at every picture"), el("button", {onclick: () => askEdit(c)}, "Edit details"), el("button", {class: "primary", disabled: !ph.connected || !!ph.busy, onclick: () => askSort(c)}, "Sort these")]
+    moveTo(() => ({sets: [...psel]})), hidden, el("button", {disabled: !!ph.busy || !ph.connected, onclick: () => runStep("look", {ids: c.map(s => s.id)})}, "Look at every picture"), el("button", {onclick: () => askEdit(c)}, "Edit details"), el("button", {class: "primary", disabled: !ph.connected || !!ph.busy, onclick: () => askSort(c)}, "Sort these")]
     : [el("span", {class: "sum"}, `${count(list.length, "collection")} shown. `, el("button", {class: "quiet", disabled: !list.length, onclick: () => { toggle(psel, list.map(s => s.id), true); drawGrid(); drawPhFoot(); }}, "Pick all shown")),
-      hidden, last ? el("button", {disabled: !!ph.busy || !ph.connected, onclick: act(() => api("/api/photos/undo", {id: last.id}))}, `Undo last sort (${count(last.collections, "collection")})`) : null,
+      hidden, last ? el("button", {disabled: !!ph.busy || !ph.connected, onclick: last.label ? undoSend : act(() => api("/api/photos/undo", {id: last.id}))}, last.label ? `Undo move to ${last.label}` : `Undo last sort (${count(last.collections, "collection")})`) : null,
       el("button", {class: "primary", disabled: !sets.length || !ph.connected || !!ph.busy, onclick: () => askSort()}, "Sort into folders")]);
 }
 
 /* ---------- one collection ---------- */
 function openSet(s) {
   let from = 0;
+  fsel.clear(); openId = s.id;
   const shots = el("div", {class: "shots" + (s.nsfw || s.private || s.unsure ? " hush" : "")}), more = el("button", {style: "margin-top:12px"}, "Show more");
   const next = act(async () => {
-    const d = (await api(`/api/photos/files?id=${s.id}&from=${from}`)).files;
-    shots.append(...d.map(f => el("figure", {title: f.name}, pic(f.id, 260), el("figcaption", {}, f.kind === "video" ? `Video${f.seconds ? ", " + Math.round(f.seconds) + " s" : ""}` : f.name))));
-    from += d.length; more.hidden = from >= s.count || !d.length;
+    const d = (await api(`/api/photos/files?id=${s.id}&from=${shots.children.length}`)).files;
+    shots.append(...d.map(f => el("figure", {title: f.name, "data-file": f.id, class: fsel.has(f.id) ? "on" : ""}, pic(f.id, 260), el("figcaption", {}, f.kind === "video" ? `Video${f.seconds ? ", " + Math.round(f.seconds) + " s" : ""}` : f.name))));
+    from = shots.children.length; more.hidden = from >= (sets.find(x => x.id === s.id)?.count ?? 0) || !d.length;
   });
   more.onclick = next;
   const why = Object.entries(s.why).map(([k, v]) => k === "date" ? `Date from ${v}` : `${KIND[k] || (k === "nsfw" ? "NSFW" : "Private")} from ${v === "you" ? "you" : v}`).join(". ");
-  put("big", el("h2", {}, shortName(s)), el("p", {}, `${setName(s)}. ${span(s)}, ${count(s.count, "file")}, ${size(s.size)}.`), el("p", {class: "note"}, why ? why + "." : ""),
+  put("big", el("div", {class: "headline", title: why}, el("h2", {}, shortName(s)), el("small", {}, `${setName(s)}. ${span(s)}, ${count(s.count, "file")}, ${size(s.size)}`)),
     el("div", {class: showHidden ? "show-hidden" : ""}, shots), more,
-    el("div", {class: "end-row"}, el("button", {"data-mac": "", onclick: act(() => api("/api/photos/reveal", {id: s.id}))}, "Show in Finder"), el("button", {onclick: () => { $("big").close(); askEdit([s]); }}, "Edit details"), el("button", {class: "primary", onclick: () => $("big").close()}, "Done")));
-  $("big").showModal(); next();
+    el("div", {class: "end-row"}, el("span", {id: "big-move"}), el("button", {"data-mac": "", onclick: act(() => api("/api/photos/reveal", {id: s.id}))}, "Show in Finder"), el("button", {onclick: () => { $("big").close(); askEdit([s]); }}, "Edit details"), el("button", {class: "primary", onclick: () => $("big").close()}, "Done")));
+  $("big").style.setProperty("--pic", (ui.picSize || 170) + "px");
+  $("big").showModal(); drawKeys(); next();
 }
 
 const suggest = (id, values) => el("datalist", {id}, [...new Set(values.filter(Boolean))].sort().map(v => el("option", {value: v})));

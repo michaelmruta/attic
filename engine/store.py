@@ -8,38 +8,100 @@ Order of work when archiving, which must not change:
 import csv, gzip, io, json, os, re, shutil, time, uuid
 import aar
 from util import (HOME, SUPPORT, WORK, APPS_DIR, Problem, clean_name, disk, du, filesystem, human, personal, read_json,
-                  running_paths, same_volume, settings, tilde, trash, unique, write_json)
+                  running_paths, same_volume, settings, TEST, tilde, trash, unique, write_json)
 
-LOCAL = os.path.join(SUPPORT, "catalog")
-os.makedirs(LOCAL, exist_ok=True)
+SPARE = os.path.join(SUPPORT, "catalog")  # a second copy, so losing the folder beside the app loses nothing
+
+
+def beside_app():
+    """The folder next to Attic.app, or next to the project when the app is still in its dist folder."""
+    if TEST:
+        return SUPPORT
+    kept = settings.get("catalog")
+    if kept and os.path.isdir(os.path.join(kept, "Attic Catalog")):
+        return kept  # the app was moved or installed elsewhere; the catalog stays one folder in one place
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if ".app/Contents/" in here + "/":
+        here = os.path.dirname(here[:here.index(".app/Contents")])
+        here = os.path.dirname(here) if os.path.basename(here) == "dist" else here
+    return here
+
+
+def open_catalog(base=None):
+    """(catalog folder, records folder). Makes them, and evens them out with the second copy."""
+    os.makedirs(SPARE, exist_ok=True)
+    top = os.path.join(base or beside_app(), "Attic Catalog")
+    local = os.path.join(top, "records")
+    try:
+        os.makedirs(local, exist_ok=True)
+        with open(os.path.join(local, ".write-test"), "w") as f:
+            f.write("ok")
+        os.remove(os.path.join(local, ".write-test"))
+        for src, dst in ((SPARE, local), (local, SPARE)):
+            copy_records(src, dst)
+        with open(os.path.join(top, "About this folder.txt"), "w") as f:
+            f.write(HELP)
+        if not TEST and not base and settings.get("catalog") != os.path.dirname(top):
+            settings.set(catalog=os.path.dirname(top))
+    except OSError:
+        return SPARE, SPARE  # the app is somewhere Attic may not write
+    return top, local
+
+
+def copy_records(src, dst):
+    """Add the records dst does not have yet. True when it then has all of them."""
+    whole = True
+    for n in os.listdir(src):
+        if n.startswith(".") or not n.endswith((".item.json", ".files.gz")) or os.path.exists(os.path.join(dst, n)):
+            continue
+        try:
+            shutil.copyfile(os.path.join(src, n), os.path.join(dst, n + ".tmp"))
+            os.replace(os.path.join(dst, n + ".tmp"), os.path.join(dst, n))
+        except OSError:
+            whole = False
+    return whole
+
+
 REBUILDABLE = ("node_modules", ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache", ".venv", "venv", "__pycache__",
                ".pytest_cache", ".gradle", "Pods", "DerivedData")
 FORMATS = ("aar", "zip", "tar.gz")
 LINKS_OK = ("apfs", "hfs")
 
-HELP = """This folder is your Attic archive.
+HELP = """This is Attic's catalog: what was moved to your drives, where it came from, and the fingerprint of every file.
 
-Files ending in .aar are Apple Archives. Double-click one in Finder to open it, no app needed.
-Everything else is an ordinary copy.
+Inventory.csv is the list to read. The records folder is what Attic uses to put things back. Please keep it.
 
-Inventory.csv lists every item and where it came from.
-The _catalog folder lets the Attic app put things back. Please leave it here.
+On the drives, files ending in .aar are Apple Archives. Double-click one in Finder to open it, no app needed.
+Everything else there is an ordinary copy.
 """
 
 
+CATALOG, LOCAL = open_catalog()
+
+
 # ---------- where the archive lives ----------
+
+FOLDERS = (".attic", "Attic")  # hidden, so Attic leaves nothing to see on a drive. Older versions used the second name.
+
+
+def marker(root):
+    """Which target a folder is. One small hidden file, so a drive is known even under another name."""
+    return read_json(os.path.join(root, ".attic.json"), None) or read_json(os.path.join(root, "_catalog/attic.json"), None) or {}
+
 
 def dest_info(ident):
     """Find an archive by id, even if its drive is now mounted under another name."""
     known = settings.get("dests", {}).get(ident)
     roots = [known["root"]] if known else []
+    if known and os.path.basename(known["root"]) in FOLDERS:
+        roots += [os.path.join(os.path.dirname(known["root"]), n) for n in FOLDERS]
     if os.path.isdir("/Volumes"):
         try:
-            roots += [os.path.join("/Volumes", v, "Attic") for v in os.listdir("/Volumes")]
+            roots += [os.path.join("/Volumes", v, n) for v in os.listdir("/Volumes") for n in FOLDERS]
         except OSError:
             pass
     for root in roots:
-        if read_json(os.path.join(root, "_catalog/attic.json"), {}).get("id") == ident:
+        if marker(root).get("id") == ident:
             return root
     return None
 
@@ -51,9 +113,9 @@ def current(ident=None):
 
 
 def label(root):
-    """Disk and path, the way a person says it: /Volumes/Meku/Music/Attic is "Meku / Music"."""
+    """Disk and path, the way a person says it: /Volumes/Backup/Music/Attic is "Backup / Music"."""
     parts = [p for p in root.split("/") if p]
-    if parts and parts[-1] == "Attic":
+    if parts and parts[-1] in FOLDERS:
         parts.pop()
     if parts[:1] == ["Volumes"]:
         return " / ".join(parts[1:])
@@ -61,35 +123,55 @@ def label(root):
     return " / ".join(["This Mac"] + (parts[len(home):] if parts[:len(home)] == home else parts))
 
 
-def name_of(ident):
-    known = settings.get("dests", {}).get(ident)
-    return label(known["root"]) if known else "another drive"
+def conf(ident):
+    """What the person set for a target: nick, spare (GB to keep free), only (the types it takes)."""
+    return settings.get("dests", {}).get(ident) or {}
+
+
+def name_of(ident, root=None):
+    known = conf(ident)
+    return known.get("nick") or (label(root or known["root"]) if known else "another drive")
+
+
+def accepts(ident, category):
+    only = conf(ident).get("only")
+    return not only or category in only
+
+
+def must_accept(ident, category):
+    if not accepts(ident, category):
+        names = {"apps": "apps", "models": "AI models", "projects": "projects", "files": "files", "home": "things from the home folder"}
+        raise Problem("%s is not set to take %s. Change that in its settings, or pick another drive." % (name_of(ident), names.get(category, category)))
+
+
+def spare(ident):
+    """Bytes that stay free on a target."""
+    return max(200 * 1024 ** 2, int(conf(ident).get("spare") or 0) * 1024 ** 3)
+
+
+def spot(ident):
+    """The disk a target is on. Two folders on one disk are one place, because they fail together."""
+    if TEST:
+        return ident
+    root = dest_info(ident) or conf(ident).get("root", ident)
+    return "/".join(root.split("/")[:3]) if root.startswith("/Volumes/") else "mac"
 
 
 def set_dest(folder):
     folder = os.path.realpath(folder)
     if not os.path.isdir(folder):
         raise Problem("That folder does not exist any more.")
-    root = folder if os.path.exists(os.path.join(folder, "_catalog/attic.json")) else os.path.join(folder, "Attic")
+    root = next((r for r in [folder] + [os.path.join(folder, n) for n in FOLDERS] if marker(r)), os.path.join(folder, FOLDERS[0]))
+    info = marker(root) or {"id": uuid.uuid4().hex[:12], "created": time.time()}
     try:
-        os.makedirs(os.path.join(root, "_catalog"), exist_ok=True)
-        probe = os.path.join(root, "_catalog/.write-test")
-        with open(probe, "w") as f:
-            f.write("ok")
-        os.remove(probe)
+        os.makedirs(root, exist_ok=True)
+        write_json(os.path.join(root, ".attic.json"), info)
     except OSError:
         raise Problem("Attic cannot write to %s. The drive may be read-only (NTFS drives are, on a Mac)." % tilde(folder))
-    marker = os.path.join(root, "_catalog/attic.json")
-    info = read_json(marker, None)
-    if not info:
-        info = {"id": uuid.uuid4().hex[:12], "created": time.time()}
-        write_json(marker, info)
-        with open(os.path.join(root, "How to open these files.txt"), "w") as f:
-            f.write(HELP)
     dests = dict(settings.get("dests", {}))
-    dests[info["id"]] = {"root": root, "name": label(root)}
+    dests[info["id"]] = dict(dests.get(info["id"], {}), root=root, name=label(root))
     settings.set(dests=dests, dest=info["id"])
-    sync(info["id"], root)
+    fetch_catalog(info["id"], root)
 
 
 def all_dests():
@@ -106,11 +188,14 @@ def route(path, category):
     """The target an item belongs on: its folder's (the closest one wins), else its type's, else the preferred one."""
     rules, dests = settings.get("routes", {}), settings.get("dests", {})
     p = path or ""
+    want = []
     while len(p) > 1:
-        if rules.get("folder:" + p) in dests:
-            return rules["folder:" + p]
+        want.append(rules.get("folder:" + p))
         p = os.path.dirname(p)
-    return rules[category] if rules.get(category) in dests else settings.get("dest")
+    want += [rules.get(category), settings.get("dest")]
+    want = [w for w in want if w in dests]
+    # A drive that does not take this type is passed over, as long as another one does.
+    return next((w for w in want + list(dests) if accepts(w, category)), want[0] if want else None)
 
 
 def set_route(key, ident):
@@ -138,31 +223,91 @@ def dest_state(ident=None):
     ident, root = current(ident)
     if not ident:
         return None
-    d = {"id": ident, "name": label(root) if root else name_of(ident), "connected": bool(root)}
+    d = {"id": ident, "name": name_of(ident, root), "connected": bool(root), "label": label(root or conf(ident)["root"]), **{k: conf(ident).get(k) for k in ("nick", "spare", "only")}}
     if root:
         d.update(disk(root), path=tilde(root), fs=filesystem(root)[0], same=same_volume(root, HOME))
     return d
 
 
-def sync(ident, root):
-    """Copy records made on another Mac (or before a reinstall) into the local catalog, and back."""
-    there, here = os.path.join(root, "_catalog"), LOCAL
-    for src, dst in ((there, here), (here, there)):
-        for n in os.listdir(src):
-            if n.startswith(".") or not n.endswith((".item.json", ".files.gz")) or os.path.exists(os.path.join(dst, n)):
-                continue
-            stem = n.split(".")[0]
-            rec = read_json(os.path.join(src, stem + ".item.json"), {})
-            if src is here and rec.get("dest") != ident:
-                continue
-            try:
-                shutil.copyfile(os.path.join(src, n), os.path.join(dst, n))
-            except OSError:
-                pass
+def fetch_catalog(ident, root):
+    """Older versions kept a catalog on the drive. Bring it here, and take it off the drive once every record has arrived."""
+    there = os.path.join(root, "_catalog")
+    info = read_json(os.path.join(there, "attic.json"), None)
+    if not os.path.isdir(there) or info and info.get("id") != ident:
+        return
+    try:
+        if not all([copy_records(there, LOCAL), copy_records(there, SPARE)]):
+            return
+        if info and not os.path.exists(os.path.join(root, ".attic.json")):
+            write_json(os.path.join(root, ".attic.json"), info)
+        if marker(root).get("id") != ident:
+            return
+        names = os.listdir(there)
+        for n in names:
+            p, mine = os.path.join(there, n), n.endswith((".item.json", ".files.gz")) and not n.startswith(".")
+            if mine and not good_record(n):
+                return  # the copy here cannot be read, so the one on the drive stays
+        for n in names:
+            if n.endswith((".item.json", ".files.gz")) or n in ("attic.json", ".DS_Store", ".write-test") or n.startswith("._"):
+                if os.path.lexists(os.path.join(there, n)):
+                    os.remove(os.path.join(there, n))
+        os.rmdir(there)  # fails when anything else was in there, and then it stays
+        write_inventory()
+        for n, start in (("Inventory.csv", "Item,Category,Original location,"), ("How to open these files.txt", "This folder is your Attic archive.")):
+            p = os.path.join(root, n)
+            if os.path.isfile(p):
+                with open(p, encoding="utf-8-sig", errors="replace") as f:
+                    own = f.read(len(start)) == start
+                if own:
+                    os.remove(p)
+    except OSError:
+        pass  # unplugged or read-only: next time
+
+
+def good_record(n):
+    try:
+        for folder in {LOCAL, SPARE}:
+            with (gzip.open if n.endswith(".gz") else open)(os.path.join(folder, n), "rt", encoding="utf-8", errors="surrogateescape") as f:
+                json.load(f)
+        return True
+    except (OSError, ValueError, EOFError):
+        return False
+
+
+def visible():
+    """Targets whose folder still has the old name, Attic, and can be renamed."""
+    out = []
+    for ident in settings.get("dests", {}):
+        root = dest_info(ident)
+        if root and os.path.basename(root) == "Attic" and not os.path.lexists(os.path.join(os.path.dirname(root), FOLDERS[0])):
+            out.append((ident, root))
+    return out
+
+
+def hide(ident, root):
+    """Rename Attic to .attic. Nothing is copied, and every record is relative to this folder, so they all stay right."""
+    new = os.path.join(os.path.dirname(root), FOLDERS[0])
+    try:
+        os.rename(root, new)
+    except OSError:
+        return  # read-only or in use: it stays as it is
+    dests = dict(settings.get("dests", {}))
+    dests[ident] = dict(dests[ident], root=new)
+    settings.set(dests=dests)
+
+
+def fetch_catalogs():
+    for ident in settings.get("dests", {}):
+        root = dest_info(ident)
+        if root:
+            fetch_catalog(ident, root)
 
 
 def records():
     out = []
+    if not os.path.isdir(LOCAL):  # somebody threw the folder beside the app away
+        os.makedirs(LOCAL, exist_ok=True)
+        copy_records(SPARE, LOCAL)
     for n in os.listdir(LOCAL):
         if n.endswith(".item.json") and not n.startswith("."):
             r = read_json(os.path.join(LOCAL, n), None)
@@ -187,7 +332,8 @@ def files_of(ident):
 
 
 def save(rec, root, files=None):
-    for folder in (os.path.join(root, "_catalog"), LOCAL):
+    for folder in {LOCAL, SPARE}:
+        os.makedirs(folder, exist_ok=True)
         if files is not None:
             path = os.path.join(folder, rec["id"] + ".files.gz")
             with gzip.open(path + ".tmp", "wt", encoding="utf-8", errors="surrogateescape") as f:
@@ -196,21 +342,40 @@ def save(rec, root, files=None):
         write_json(os.path.join(folder, rec["id"] + ".item.json"), rec)
 
 
-def write_inventory(ident, root):
+def write_inventory():
+    """One list for all drives, to read without Attic."""
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["Item", "Category", "Original location", "Archived on", "Original size", "Stored size", "Files", "Stored at"])
+    w.writerow(["Item", "Category", "Original location", "Archived on", "Original size", "Stored size", "Files", "Drive", "Stored at"])
     for r in records():
-        if r["dest"] == ident:
-            w.writerow([r["name"], r["category"], "; ".join(tilde(p) for p in r["members"]),
-                        time.strftime("%Y-%m-%d %H:%M", time.localtime(r["created"])), human(r["bytes"]), human(r["stored"]),
-                        r["files"], r["payload"]])
-    with open(os.path.join(root, "Inventory.csv"), "w", encoding="utf-8-sig", newline="") as f:
-        f.write(buf.getvalue())
+        w.writerow([r["name"], r["category"], "; ".join(tilde(p) for p in r["members"]),
+                    time.strftime("%Y-%m-%d %H:%M", time.localtime(r["created"])), human(r["bytes"]), human(r["stored"]),
+                    r["files"], name_of(r["dest"]), r["payload"]])
+    try:
+        with open(os.path.join(CATALOG, "Inventory.csv"), "w", encoding="utf-8-sig", newline="") as f:
+            f.write(buf.getvalue())
+    except OSError:
+        pass  # open in another program; it is written again next time
+
+
+def payload_of(rec, root):
+    """Where a copy is on its drive. Things that were already on the drive may sit next to the Attic folder, nothing else may."""
+    path = os.path.normpath(os.path.join(root, rec["payload"]))
+    base = os.path.dirname(root)
+    if path.startswith(root + "/") or rec.get("adopted") and path.startswith(base.rstrip("/") + "/") and not (root + "/").startswith(path + "/"):
+        return path
+    raise Problem("This entry's catalog record is damaged.")
+
+
+def lies(rec, root):
+    try:
+        return os.path.lexists(payload_of(rec, root))
+    except Problem:
+        return False
 
 
 def view():
-    roots, out = {}, []
+    roots, out, twice = {}, [], set(settings.get("twice", []))
     for r in records():
         if r["dest"] not in roots:
             roots[r["dest"]] = dest_info(r["dest"])
@@ -218,8 +383,9 @@ def view():
         out.append({k: r[k] for k in ("id", "item", "name", "category", "group", "bytes", "stored", "files", "created", "mode")})
         out[-1].update(where=tilde(r["members"][0]), onMac=any(os.path.lexists(remap(p, r)) for p in r["members"]),
                        connected=bool(root), current=r["dest"] == settings.get("dest"),
-                       drive=label(root) if root else name_of(r["dest"]),
-                       missing=bool(root) and not os.path.lexists(os.path.join(root, r["payload"])))
+                       drive=name_of(r["dest"], root), dest=r["dest"],
+                       missing=bool(root) and not lies(r, root), checked=r.get("checked") or (None if r.get("adopted") else r["created"]), bad=r.get("bad") or "",
+                       adopted=bool(r.get("adopted")), two=r["item"] in twice, stored_at=r["payload"])
     return out
 
 
@@ -435,8 +601,8 @@ def archive(item, job, after="trash", compress="auto", skip_rebuildable=False, i
         algorithm = algorithm if kind == "aar" else kind
         free = disk(root)["free"]
         need = total if not packed or algorithm == "raw" else total * 0.25
-        if free < need + 200 * 1024 * 1024:
-            raise Problem("Not enough room on the drive. This needs about %s and %s is free (Attic keeps 200 MB spare)." % (human(need), human(free)))
+        if free < need + spare(ident):
+            raise Problem("Not enough room on the drive. This needs about %s and %s is free (Attic keeps %s spare)." % (human(need), human(free), human(spare(ident))))
         if fs == "msdos" and total > 4 * 1024 ** 3:
             raise Problem("This drive is formatted as FAT32, which cannot hold files over 4 GB. Reformat it as APFS or exFAT.")
 
@@ -477,7 +643,7 @@ def archive(item, job, after="trash", compress="auto", skip_rebuildable=False, i
                "payload": os.path.relpath(payload, root), "bytes": total, "files": len(hashes),
                "stored": aar_size(payload)}
         save(rec, root, [[p, e[0], e[1], hashes.get(p) if e[0] == "F" else e[3]] for p, e in tree.items()])
-        write_inventory(ident, root)
+        write_inventory()
 
         if after == "trash":
             m.stage("Moving the original to the Trash", .97, 1)
@@ -490,7 +656,7 @@ def archive(item, job, after="trash", compress="auto", skip_rebuildable=False, i
                 trash(p)
         if newest:
             for old in records():
-                if old["item"] == item["id"] and old["dest"] == ident and old["id"] != tag:
+                if old["item"] == item["id"] and old["dest"] == ident and old["id"] != tag and not old.get("adopted"):
                     try:
                         forget(old["id"])
                     except Problem as e:
@@ -549,8 +715,8 @@ def restore(ident, job):
     if not root:
         raise Problem("It is stored on %s. Connect that drive first."
                       % name_of(rec["dest"]))
-    payload = os.path.normpath(os.path.join(root, rec["payload"]))
-    if not payload.startswith(root + "/") or not os.path.lexists(payload):
+    payload = payload_of(rec, root)
+    if not os.path.lexists(payload):
         raise Problem("The archived file is missing from the drive: %s" % rec["payload"])
     if disk(HOME)["free"] < rec["bytes"] + 2 * 1024 ** 3:
         raise Problem("Not enough room on your Mac. This needs %s plus a little spare." % human(rec["bytes"]))
@@ -608,16 +774,19 @@ def forget(ident):
     root = dest_info(rec["dest"])
     if not root:
         raise Problem("Connect the drive that holds this copy first.")
-    payload = os.path.normpath(os.path.join(root, rec["payload"]))
-    if payload.startswith(root + "/"):
-        trash(payload)
-    for folder in (os.path.join(root, "_catalog"), LOCAL):
+    trash(payload_of(rec, root))
+    unlist(rec, root)
+
+
+def unlist(rec, root):
+    """Drop the record of a copy and leave its files alone."""
+    for folder in {LOCAL, SPARE}:
         for suffix in (".item.json", ".files.gz"):
             try:
-                os.remove(os.path.join(folder, ident + suffix))
+                os.remove(os.path.join(folder, rec["id"] + suffix))
             except OSError:
                 pass
-    write_inventory(rec["dest"], root)
+    write_inventory()
 
 
 def search(q):

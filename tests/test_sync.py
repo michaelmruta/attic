@@ -41,7 +41,7 @@ class Sync(unittest.TestCase):
     def saved(self):
         """Everything set aside on the drive."""
         out = []
-        for d, _, fs in os.walk(os.path.join(self.drive, "Attic/Synced/_replaced")):
+        for d, _, fs in os.walk(os.path.join(self.drive, ".attic/Synced/_replaced")):
             out += [open(os.path.join(d, f), "rb").read() for f in fs]
         return out
 
@@ -172,7 +172,7 @@ class Sync(unittest.TestCase):
 
 class Labels(unittest.TestCase):
     def test_disk_and_path(self):
-        self.assertEqual([store.label(p) for p in ("/Volumes/Meku/Music/Attic", "/Volumes/Meku/Attic", "/Volumes/Meku/Music", util.HOME + "/Backups/Attic")], ["Meku / Music", "Meku", "Meku / Music", "This Mac / Backups"])
+        self.assertEqual([store.label(p) for p in ("/Volumes/Backup/Music/Attic", "/Volumes/Backup/Attic", "/Volumes/Backup/Music", util.HOME + "/Backups/.attic")], ["Backup / Music", "Backup", "Backup / Music", "This Mac / Backups"])
 
 
 class Undo(unittest.TestCase):

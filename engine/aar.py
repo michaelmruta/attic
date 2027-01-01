@@ -135,10 +135,14 @@ def flush(out):
         os.close(fd)
 
 
-def unpack(archive, into, poll):
+def unpack(archive, into, poll, only=None):
+    """only: a path inside the archive, when one file or folder is enough."""
     if archive.endswith((".zip", ".tar.gz")):
-        return spawn([TAR, "-x", "-p", "-f", archive, "-C", into], poll, env=UTF8)
-    spawn([AA, "extract", "-i", archive, "-d", into], poll)
+        args = [TAR, "-x", "-p", "-f", archive, "-C", into]
+        if only:  # tar reads names as patterns
+            args += ["--", ("./" if only[0] in "-@" else "") + "".join("\\" + c if c in "*?[]\\" else c for c in only)]
+        return spawn(args, poll, env=UTF8)
+    spawn([AA, "extract", "-i", archive, "-d", into] + (["-include-path", only] if only else []), poll)
 
 
 def _exact(f, n):

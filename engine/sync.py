@@ -86,7 +86,7 @@ def view():
     for p in pairs():
         if p["dest"] not in roots:
             roots[p["dest"]] = store.dest_info(p["dest"])
-        out.append({k: p.get(k) for k in ("id", "item", "name", "category", "group", "dest", "last", "state", "note", "conflicts", "skip")})
+        out.append({k: p.get(k) for k in ("id", "item", "name", "category", "group", "dest", "last", "state", "note", "conflicts", "skip", "checked", "bad")})
         out[-1].update(where=tilde(p["src"]), onMac=os.path.lexists(p["src"]), connected=bool(roots[p["dest"]]), drive=store.name_of(p["dest"]), rel=p["rel"])
     return out
 
@@ -243,7 +243,7 @@ def _run(p, job, force, back):
             raise Ask("%d of %d files are gone from %s. Press Sync anyway to remove them from %s too." % (n, files, where, other))
     need = sum(k_.L[k][1] for k in k_.push if k_.L[k][0] == "F")
     room = disk(store.dest_info(p["dest"]))["free"]
-    if need + 200 * 1024 ** 2 > room:
+    if need and need + store.spare(p["dest"]) > room:
         raise Problem("%s has %s free and this needs %s." % (store.name_of(p["dest"]), human(room), human(need)))
     if sum(k_.R[k][1] for k in k_.pull if k_.R[k][0] == "F") + 2 * 1024 ** 3 > disk(HOME)["free"]:
         raise Problem("There is not enough room on your Mac.")
@@ -354,6 +354,24 @@ def _run(p, job, force, back):
     if failed:
         raise Partly("%d files could not be synced. %s" % (len(failed), "; ".join(failed[:3])))
     return dict(count, conflicts=len(lost))
+
+
+def verify(p, job):
+    """Read both sides in full. Files nobody edited must still be the same, or a disk has gone bad."""
+    look, bad = Look(p), []
+    busy = set(look.push + look.pull + look.cut_here + look.cut_there)
+    same = [k for k in look.L if k not in busy and look.L[k][0] == "F" and k in look.R]
+    total, done = sum(look.L[k][1] for k in same) or 1, 0
+    job.stage = "Comparing both sides"
+    for k in same:
+        job.check()
+        if digest(look.path(k, "here"), True) != digest(look.path(k, "there"), True) and look.L[k] == entry(look.path(k, "here")) and look.R[k] == entry(look.path(k, "there")):
+            bad.append(k or p["name"])
+        done += look.L[k][1]
+        job.part = done / total
+    update(p["id"], checked=time.time(), bad="%d files differ although neither side was edited, starting with %s" % (len(bad), bad[0]) if bad else "")
+    if bad:
+        raise Problem("%d files differ from the ones on your Mac although nobody edited them, starting with %s. Look at both before syncing again." % (len(bad), bad[0]))
 
 
 class Ask(Problem):

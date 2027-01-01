@@ -1,7 +1,7 @@
 "use strict";
 /* What was archived, removed and restored: a running graph in Overview, and the dated list in History. */
 let hist = null, didOnly = "";
-const DID = {archived: "Moved to drive", trashed: "Moved to Trash", deleted: "Deleted for good", restored: "Brought back", synced: "Synced", forgotten: "Deleted from drive", packed: "Compressed", organised: "Organised"};
+const DID = {archived: "Moved to drive", trashed: "Moved to Trash", deleted: "Deleted for good", restored: "Brought back", synced: "Synced", forgotten: "Deleted from drive", packed: "Compressed", transferred: "Moved between drives", copied: "Copied to another drive", adopted: "Added from a drive", merged: "Merged folders", organised: "Organised"};
 const KINDS = {...CATS, home: "Home folder", sims: "Simulators"};
 const BANDS = [["archived", "Moved to drive", "#2f74e0"], ["trashed", "Moved to Trash", "#dd5d33"], ["deleted", "Deleted for good", "#8b55d9"]];
 const byWhat = () => ui?.histBy === "session" ? "session" : "day";
@@ -73,6 +73,6 @@ function drawHistory() {
     bySwitch(drawHistory),
     sets.map(([s, es]) => { const up = s.archived + s.trashed + s.deleted; return [el("h2", {class: "day"}, stepName(s), el("span", {class: "note", style: "font-weight:400"}, [up ? ` ${size(up)} cleaned up` : "", s.restored ? ` ${size(s.restored)} restored` : ""].filter(Boolean).join(","))),
       el("table", {style: "margin:0"}, el("tbody", {}, es.map(e => el("tr", {}, el("td", {style: "width:90px"}, clock(e.t)), el("td", {style: "width:160px"}, DID[e.did] || e.did),
-        el("td", {}, e.name, el("small", {}, [KINDS[e.category], e.drive ? `${e.did === "restored" ? "from" : "on"} ${e.drive}` : "", e.count ? count(e.count, "file") : ""].filter(Boolean).join(", "))), el("td", {class: "n"}, e.bytes ? size(e.bytes) : "", e.undone ? el("small", {}, "Put back") : e.canUndo && !state.device?.look ? el("button", {class: "mini", onclick: attempt(async () => { await api("/api/putback", {entry: e.u}); toast(`${e.name} is back where it was.`, true); openHistory(); })}, "Undo") : null)))))]; }),
+        el("td", {}, e.name, el("small", {}, [KINDS[e.category], e.from ? `from ${e.from} to ${e.drive}` : e.drive ? `${e.did === "restored" ? "from" : "on"} ${e.drive}` : "", e.count ? count(e.count, "file") : ""].filter(Boolean).join(", "))), el("td", {class: "n"}, e.bytes ? size(e.bytes) : "", e.undone ? el("small", {}, "Put back") : e.canUndo && !state.device?.look ? el("button", {class: "mini", onclick: attempt(async () => { await api("/api/putback", {entry: e.u}); toast(`${e.name} is back where it was.`, true); openHistory(); })}, "Undo") : null)))))]; }),
     hist.total > rows.length && !didOnly ? el("p", {class: "empty"}, `Showing the latest ${rows.length} of ${hist.total}.`) : null);
 }

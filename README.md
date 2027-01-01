@@ -22,15 +22,28 @@ To work on the interface in a browser: `python3 engine/server.py` and open the a
 
 If any step fails, the original stays where it was. Attic never deletes your files permanently and never empties the Trash. Restoring checks every file again and never overwrites: if something is already there, the restored copy is named "Restored ...".
 
+## Deleted files
+
+**Home > Deleted files** lists everything Attic took off your Mac or a drive: when, where it was, its size, and where it is now (in the Trash, on a drive, or gone for good). You can search it, put things back, and save it as CSV. Files you delete in Finder are not listed.
+
 ## On the drive
 
-    Attic/
+Attic keeps everything in one hidden folder, so your drive looks the way you left it. To open it, use "Show in Finder" in Attic. Older versions called it `Attic`; that folder is renamed the next time the drive is connected.
+
+    .attic/              one hidden folder; Command-Shift-. shows it in Finder
       Apps/  AI Models/  Projects/  Files/
       Synced/            folders kept the same as on the Mac
-      Inventory.csv      what is stored and where it came from
-      _catalog/          lets Attic restore, also on another Mac
+      .attic.json        hidden, one line, so Attic knows the drive even under another name
 
 Folders are stored as `.aar` files, which Finder opens without Attic, or as ordinary copies.
+
+Nothing else is added. The catalog is kept beside the app:
+
+    Attic Catalog/
+      Inventory.csv      what was moved, where it came from and which drive it is on
+      records/           what Attic uses to put things back
+
+If you move the app later, the catalog stays where it is. There is a second copy in `~/Library/Application Support/Attic/catalog`. To use your drives with Attic on another Mac, copy the `Attic Catalog` folder there, next to the app. Older versions kept a catalog on each drive; Attic brings it over and removes it from the drive.
 
 ## Good to know
 
@@ -45,7 +58,9 @@ Folders are stored as `.aar` files, which Finder opens without Attic, or as ordi
 - **Home:** how full the Mac is, what is safe to remove, where the space goes, and what you have done so far.
 - **My stuff:** every app, model, project and file in one list, wherever it is now.
 - **Clean up:** one list and one button. Ask for everything safe, or for an amount such as 100 GB.
-- **Organise:** photos, messy folders and packing.
+- **Organise:** let Claude sort a folder, photos, messy folders, merging two folders, and packing.
+
+The switcher at the top left changes what you are looking at: this Mac, or any drive or folder you added. Each drive has the same four places.
 
 Command-K finds anything and runs commands. In lists, use the arrow keys and Space, Shift-click for a range, and right-click or the three dots for more.
 
@@ -63,7 +78,27 @@ How syncing decides:
 - If a folder is missing or cannot be read, syncing stops. It is never taken to mean "remove everything". If more than half of the files vanish, Attic asks first.
 - Syncing is not a backup: a file you remove on one side is removed on the other.
 
-Targets are named by disk and path: `/Volumes/Meku/Music` is "Meku / Music". Each type or folder can have its own. If a drive is not connected, its items wait, and Attic offers to move them when it is back.
+Targets are named by disk and path: `/Volumes/Backup/Music` is "Backup / Music". Each type or folder can have its own. If a drive is not connected, its items wait, and Attic offers to move them when it is back.
+
+## Looking after a drive
+
+Pick the drive at the top left.
+
+- **Home** shows what uses the space, whether the copies are still good, and what exists only there. *Check every copy* reads each one back and compares fingerprints. Attic reminds you after 90 days.
+- **On this drive** lists every copy. Look inside one and take out a single file, copy or move it to another drive, or choose *Keep two copies* and be warned when only one is left.
+- **Clean up** finds older copies, duplicates and files set aside by sync. Everything goes to the drive's Trash.
+- **Organise** adds things that were already on the drive to the list, without moving them.
+- Drive settings: name, space to keep free, what may go there, and *Move everything to another drive* for when it is full or old.
+
+## Merge folders
+
+Moves everything from one folder into another. Folders with the same name are combined. Identical files go to the Trash, after a byte for byte comparison. A different file with the same name moves over under a new name. You see the plan first and can undo it.
+
+Files count as identical only within the same folder, unless you tick *Also look for identical files in other folders*.
+
+## Auto
+
+Claude Sonnet plans folders for a whole messy folder, through the Claude Code sign-in on your Mac. It gets names, sizes and dates, never what is inside the files. Attic checks the plan and does the moving. Projects, apps and synced folders stay where they are. You can undo it.
 
 ## Undo
 
@@ -90,6 +125,18 @@ A folder is one collection. It is never split or rearranged inside, and it moves
 
 Photo models: `build.sh` bundles `models/Face.mlmodelc` and `models/NSFW.mlmodelc`, which are not in git. To make them again, run `tools/convert_models.py face DIR` and `tools/convert_models.py nsfw DIR`, then `xcrun coremlcompiler compile`. The face model (InsightFace buffalo_l) is licensed for non-commercial use only.
 
+### Folders, the way Finder shows them
+
+The four buttons next to the size slider switch between collections and the folders themselves: icons, a list with details (click a heading to sort), or columns. Click picks, Command and Shift pick more, double-click opens. Arrow keys move around, Space shows a picture large, and Command-Up goes up a folder.
+
+Keys, dragging and undo work here as well. You can also drag onto a folder, a column or the path at the bottom, and press a key while looking at a picture large to move it and see the next one. Files that are not photos or videos are shown but not moved.
+
+### Labels on keys
+
+Point at a name in the sidebar and press a letter or digit to give it that key, such as S for Rosa. Press another key to change it, or Backspace to remove it. Under *Labels* in the sidebar, *Edit* makes new ones and *Autobind* gives every free letter and digit to the people, categories, events and apps found in your photos, without touching keys you already chose. Click a collection to pick it, double-click to open it. Then point at a collection, or open one and point at a picture, and press the key. It moves to that folder at once. Or drag pictures onto a name in the sidebar, which works without a key too. Pick several first (Shift-click for a range) to move them together. Keys only work while the mouse is over the pictures.
+
+Nothing is overwritten: a taken name gets a number. Command-Z takes back the last move, again for the one before, and Shift-Command-Z redoes it. *Full view* hides the menus, and the slider changes the picture size.
+
 ## AI and privacy
 
 Ollama models run on this Mac. Claude is used only if you pick it in Settings: it runs through the Claude Code command line with your sign-in. Tidy then sends file names, dates, sizes and download sites. Photos sends up to 4 small pictures per unclear collection with its folder name and date, never from collections marked private, NSFW or possibly NSFW.
@@ -115,8 +162,8 @@ The gear at the top right holds the target folder and all defaults.
 ## Code
 
     engine/   Python, standard library only: aar.py (packing and checking), store.py (catalog, archive, restore),
-              scan.py, models.py (keep or go), tidy.py, media.py and clues.py (photos), sync.py, easy.py (clean up), remote.py, sims.py, home.py, history.py, llm.py, server.py
+              scan.py, models.py (keep or go), tidy.py, auto.py (Claude), merge.py, drive.py (looking after drives), media.py and clues.py (photos), sync.py, easy.py (clean up), remote.py, sims.py, home.py, history.py, llm.py, server.py
     web/      the interface, no build step
     app/      Swift window that starts the engine
     app/vision.swift   reads pictures: metadata, faces, scenes, NSFW
-    tests/    python3 tests/test_attic.py, test_photos.py and test_sync.py, use throwaway folders
+    tests/    python3 tests/test_attic.py, test_photos.py, test_sync.py, test_drive.py, test_merge.py and test_auto.py, use throwaway folders

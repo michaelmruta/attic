@@ -145,12 +145,106 @@ class Archive(unittest.TestCase):
     def test_catalog_survives_reinstall(self):
         p, it = self.project("reinstall")
         rec = store.archive(it, Job(), "trash")
-        shutil.rmtree(store.LOCAL)
-        os.makedirs(store.LOCAL)
-        self.assertEqual(store.records(), [])
-        store.set_dest(self.drive)
+        shutil.rmtree(store.CATALOG)
+        self.assertIn(rec["id"], [r["id"] for r in store.records()])  # comes back from the second copy
+        shutil.rmtree(store.SPARE)
+        store.open_catalog()
+        self.assertTrue(os.path.exists(os.path.join(store.SPARE, rec["id"] + ".files.gz")))  # and the other way round
         store.restore(rec["id"], Job())
         self.assertTrue(os.path.exists(p))
+
+    def test_nothing_but_a_marker_on_the_drive(self):
+        p, it = self.project("clean")
+        store.archive(it, Job(), "keep")
+        root = store.current()[1]
+        self.assertEqual([n for n in os.listdir(root) if n.startswith((".", "_")) or os.path.isfile(os.path.join(root, n))], [".attic.json"])
+        with open(os.path.join(store.CATALOG, "Inventory.csv"), encoding="utf-8-sig") as f:
+            self.assertIn("clean", f.read())
+
+    def test_old_catalog_moves_off_the_drive(self):
+        ident, root = store.current()
+        p, it = self.project("old")
+        rec = store.archive(it, Job(), "trash")
+
+        def older(extra=False, broken=False):
+            c = os.path.join(root, "_catalog")
+            os.makedirs(c)
+            for n in (rec["id"] + ".item.json", rec["id"] + ".files.gz"):
+                shutil.copyfile(os.path.join(store.LOCAL, n), os.path.join(c, n))
+                if not broken:
+                    for d in (store.LOCAL, store.SPARE):
+                        os.remove(os.path.join(d, n))
+            if os.path.exists(os.path.join(root, ".attic.json")):
+                os.rename(os.path.join(root, ".attic.json"), os.path.join(c, "attic.json"))
+            with open(os.path.join(root, "Inventory.csv"), "w", encoding="utf-8-sig") as f:
+                f.write("Item,Category,Original location,Archived on\n")
+            with open(os.path.join(root, "How to open these files.txt"), "w") as f:
+                f.write("my own notes")
+            if extra:
+                with open(os.path.join(c, "mine.txt"), "w") as f:
+                    f.write("x")
+            return c
+        c = older()
+        self.assertEqual(store.dest_info(ident), root)  # still known by its old marker
+        store.fetch_catalogs()
+        self.assertFalse(os.path.exists(c) or os.path.exists(os.path.join(root, "Inventory.csv")))
+        self.assertTrue(os.path.exists(os.path.join(root, "How to open these files.txt")))  # not Attic's text, so it stays
+        self.assertEqual(store.dest_info(ident), root)
+        c = older(extra=True)
+        store.fetch_catalogs()
+        self.assertEqual(os.listdir(c), ["mine.txt"])
+        shutil.rmtree(c)
+        with open(os.path.join(store.LOCAL, rec["id"] + ".files.gz"), "rb") as f:
+            good = f.read()
+        c = older(broken=True)
+        with open(os.path.join(store.LOCAL, rec["id"] + ".files.gz"), "wb") as f:
+            f.write(good[:20])
+        store.fetch_catalogs()
+        self.assertEqual(len(os.listdir(c)), 3)  # the copy here is unreadable, so the drive keeps its own
+        with open(os.path.join(store.LOCAL, rec["id"] + ".files.gz"), "wb") as f:
+            f.write(good)
+        store.fetch_catalogs()
+        self.assertFalse(os.path.exists(c))
+        store.restore(rec["id"], Job())
+        self.assertTrue(os.path.exists(p))
+
+    def test_folder_is_hidden_and_old_ones_get_hidden(self):
+        ident, root = store.current()
+        self.assertEqual(os.path.basename(root), ".attic")
+        self.assertFalse([n for n in os.listdir(os.path.dirname(root)) if n == "Attic"])
+        p, it = self.project("hid")
+        rec = store.archive(it, Job(), "trash")
+        old = os.path.join(os.path.dirname(root), "Attic")
+        os.rename(root, old)
+        store.settings.set(dests={**store.settings.get("dests"), ident: dict(store.conf(ident), root=old)})
+        self.assertIn((ident, old), store.visible())
+        os.mkdir(root)  # a folder with the hidden name is already there: both stay as they are
+        self.assertNotIn((ident, old), store.visible())
+        os.rmdir(root)
+        store.set_dest(os.path.dirname(root))  # choosing the same place again finds the old folder
+        self.assertEqual(store.current(), (ident, old))
+        store.hide(ident, old)
+        self.assertEqual((store.current(), store.conf(ident)["root"]), ((ident, root), root))
+        self.assertFalse(store.visible() or os.path.exists(old))
+        store.restore(rec["id"], Job())
+        self.assertTrue(os.path.exists(p))
+
+    def test_beside_the_app(self):
+        was, store.TEST = store.TEST, False
+        try:
+            for f, want in (("/x/attic/dist/Attic.app/Contents/Resources/engine/store.py", "/x/attic"), ("/Applications/Attic.app/Contents/Resources/engine/store.py", "/Applications"), ("/x/attic/engine/store.py", "/x/attic")):
+                store.__file__, keep = f, store.__file__
+                self.assertEqual(store.beside_app(), want)
+                store.__file__ = keep
+            kept = tempfile.mkdtemp(dir=H)
+            store.settings.set(catalog=kept)
+            self.assertNotEqual(store.beside_app(), kept)  # no catalog in there any more
+            os.mkdir(os.path.join(kept, "Attic Catalog"))
+            self.assertEqual(store.beside_app(), kept)
+        finally:
+            store.TEST = was
+            store.settings.set(catalog=None)
+        self.assertEqual(store.open_catalog("/System"), (store.SPARE, store.SPARE))
 
     def test_restore_stays_inside_home(self):
         self.assertTrue(store.safe_target("/etc/passwd").startswith(H + "/"))
@@ -293,6 +387,28 @@ class Makers(unittest.TestCase):
         self.assertEqual(who("Developer ID Application: GEORGE NACHMAN (H7V7XYVQ7D)", "a.b.c", "GPL v2")[0], "George Nachman")
 
 
+class Page(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_scripts_load_together(self):
+        """Every script shares one page, so the same name declared twice would stop a whole file."""
+        import re
+        web = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+        with open(os.path.join(web, "index.html")) as f:
+            names = re.findall(r'<script src="/([^"]+)"', f.read())
+        self.assertIn("keys.js", names)
+        with tempfile.TemporaryDirectory() as d:
+            joined = os.path.join(d, "all.js")
+            with open(joined, "w") as out:
+                for n in names:
+                    with open(os.path.join(web, n)) as f:
+                        out.write(f.read() + "\n")
+            with open(joined) as f:
+                named = re.findall(r"^(?:async )?(?:function|const|let) (\w+)", f.read(), re.M)
+            self.assertEqual(sorted({n for n in named if named.count(n) > 1}), [])
+            r = subprocess.run(["node", "--check", joined], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+
 class Remember(unittest.TestCase):
     def test_list_follows_files_without_a_scan(self):
         p = put("Sites/keepme/a.txt")
@@ -407,6 +523,33 @@ class Routes(unittest.TestCase):
 
 
 class History(unittest.TestCase):
+    def test_deleted_list_follows_each_file(self):
+        import history
+        from util import trail, trash
+
+        def bin_it(name, kind="trash"):
+            p = put("Gone/" + name + "/f.txt", name.encode())
+            job = Job()
+            job.kind, job.log, job.undo, trail.log = kind, {"category": "files"}, [], []
+            trash(os.path.dirname(p))
+            history.step(job, name, 4, trail.log)
+            return os.path.dirname(p), job, trail.log
+        row = lambda n: next(r for r in history.deleted() if r["name"] == n)
+        a, job, moved = bin_it("gone-a")
+        self.assertEqual((row("gone-a")["now"], row("gone-a")["canUndo"], row("gone-a")["paths"]), ("trash", True, ["~/Gone/gone-a"]))
+        os.makedirs(a)
+        self.assertTrue(row("gone-a")["again"])
+        os.rmdir(a)
+        history.undo(job.undo)
+        self.assertEqual(row("gone-a")["now"], "back")
+        _, _, moved = bin_it("gone-b")
+        shutil.rmtree(moved[0][1])  # the Trash was emptied
+        self.assertEqual((row("gone-b")["now"], row("gone-b")["canUndo"]), ("gone", False))
+        _, job, moved = bin_it("gone-c", "merge")
+        self.assertEqual((row("gone-c")["now"], row("gone-c")["canUndo"], job.undo), ("trash", False, []))  # a merge has its own Undo
+        shutil.rmtree(moved[0][1])
+        self.assertIn("gone-b", history.deleted_csv())
+
     def test_actions_are_logged_with_date_and_size(self):
         import history, server, time
         if os.path.exists(history.FILE):

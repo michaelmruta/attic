@@ -50,6 +50,11 @@ def in_cloud_only(st):
     return bool(getattr(st, "st_flags", 0) & 0x40000000)
 
 
+def is_attic(folder):
+    """True for a folder where Attic keeps copies. Older versions kept the marker, and a whole catalog, in _catalog."""
+    return any(os.path.exists(os.path.join(folder, m)) for m in (".attic.json", "_catalog/attic.json"))
+
+
 def read_json(path, default):
     try:
         with open(path, encoding="utf-8") as f:

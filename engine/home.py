@@ -177,6 +177,9 @@ def find():
                 yield make(n, "Junk", why="A link to something that no longer exists.", suggest=True)
             continue
         folder, age = os.path.isdir(p), time.time() - os.lstat(p).st_mtime
+        if n in store.FOLDERS and store.holds_archive(p):
+            yield make(n, "Keep", why="Your archive is in here", locked=True)
+            continue
         if not n.startswith("."):
             if n not in VISIBLE and store.holds_archive(p):
                 yield make(n, "Keep", why="Your archive is in here", locked=True)
