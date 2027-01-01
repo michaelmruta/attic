@@ -4,7 +4,7 @@ import store
 from util import SUPPORT, WORK, Problem, human, run, tilde
 
 FILE = os.path.join(SUPPORT, "history.jsonl")
-DID = {"archive": "archived", "restore": "restored", "trash": "trashed", "home": "trashed", "clean": "trashed", "sync": "synced", "clear": "trashed", "dupes": "trashed", "sims": "trashed", "forget": "forgotten", "pack": "packed", "free": "forgotten", "transfer": "transferred", "retire": "transferred", "adopt": "adopted", "merge": "merged", "auto": "organised", "sort": "organised", "unsort": "organised"}
+DID = {"archive": "archived", "restore": "restored", "trash": "trashed", "uninstall": "trashed", "home": "trashed", "clean": "trashed", "sync": "synced", "clear": "trashed", "dupes": "trashed", "sims": "trashed", "forget": "forgotten", "pack": "packed", "free": "forgotten", "transfer": "transferred", "retire": "transferred", "adopt": "adopted", "merge": "merged", "auto": "organised", "sort": "organised", "unsort": "organised"}
 SESSION = int(time.time())
 _lock = threading.Lock()
 

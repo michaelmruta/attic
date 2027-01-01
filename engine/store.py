@@ -307,6 +307,7 @@ def records():
     out = []
     if not os.path.isdir(LOCAL):  # somebody threw the folder beside the app away
         os.makedirs(LOCAL, exist_ok=True)
+        os.makedirs(SPARE, exist_ok=True)
         copy_records(SPARE, LOCAL)
     for n in os.listdir(LOCAL):
         if n.endswith(".item.json") and not n.startswith("."):

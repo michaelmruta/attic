@@ -3,7 +3,7 @@ import argparse, collections, csv, hmac, io, json, mimetypes, os, secrets, subpr
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import aar, auto, drive, easy, history, home, llm, media, merge, remote, scan, sims, store, sync, tidy
+import aar, auto, drive, easy, history, home, llm, media, merge, remote, scan, sims, store, sync, tidy, uninstall
 from util import CLOUD, disk, du, filesystem, h, HOME, human, Problem, run, settings, TEST, tilde, trail, trash, WORK
 
 WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
@@ -331,6 +331,31 @@ def post_trash(b):
         if not i["canTrash"] and i["id"] not in archived:
             raise Problem("%s has no copy on a drive yet. Move it to a drive instead." % i["name"])
     return {"job": queue.add(Job("trash", "Move to Trash", [(i["name"], trash_step(i)) for i in items]))}
+
+
+def apps_named(ids):
+    items = [scanner.get(i) for i in ids]
+    for i in items:
+        if i["category"] != "apps":
+            raise Problem("%s is not an app." % i["name"])
+        free_to_move(i)
+    return items
+
+
+def post_uninstall(b):
+    """The apps, with the files the person left ticked."""
+    items, files = apps_named(b["ids"]), [str(p) for p in b.get("files", [])]
+    going = [m for i in items for m in i["members"]]
+
+    def step(i):
+        def work(job):
+            job.stage = "Uninstalling"
+            try:
+                uninstall.remove(i, files, job, going)
+            finally:
+                scanner.reconcile()
+        return work
+    return {"job": queue.add(Job("uninstall", "Uninstall", [(i["name"], step(i)) for i in items]))}
 
 
 def trash_step(i):
@@ -1035,6 +1060,7 @@ def get_files(q):
 
 PHOTO_GET = {"/api/photos/browse": lambda q: photos().browse(q.get("dir", [""])[0]), "/api/photos": photo_state, "/api/photos/sets": lambda q: {"version": photos().version, "sets": [photos().sets[i] for i in photos().order], "people": photos().people()},
              "/api/photos/files": lambda q: {"files": photos().files(q["id"][0], int(q.get("from", ["0"])[0]))}, "/api/photos/dupes": lambda q: {"dupes": photos().view_duplicates()}}
+PHOTO_GET["/api/uninstall"] = lambda q: {"apps": uninstall.look(apps_named(q["ids"][0].split(",")))}
 PHOTO_GET["/api/sims"] = lambda q: sims.listing()
 PHOTO_GET["/api/home"] = lambda q: cleaner.view()
 PHOTO_GET["/api/history"] = lambda q: history.view()
@@ -1052,7 +1078,7 @@ POST = {"/api/scan": post_scan, "/api/dest": post_dest, "/api/archive": post_arc
 
 
 GET.update({"/api/brief": get_brief, "/api/easy": get_easy, "/api/browse": get_browse, "/api/remote": lambda q: remote.view(), "/api/qr": get_qr})
-POST.update({"/api/clean": post_clean, "/api/putback": post_put_back, "/api/place": post_place, "/api/sync": post_sync, "/api/remote": post_remote})
+POST.update({"/api/uninstall": post_uninstall, "/api/clean": post_clean, "/api/putback": post_put_back, "/api/place": post_place, "/api/sync": post_sync, "/api/remote": post_remote})
 MAC_ONLY = {"/api/remote", "/api/qr", "/api/reveal", "/api/home/reveal", "/api/photos/reveal", "/api/access"}
 POST["/api/access"] = lambda b: run(["/usr/bin/open", "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"]) and None
 GET.update({"/api/drive": lambda q: drive.view(q["id"][0], q.get("again", [""])[0] == "1"), "/api/drive/free": lambda q: {"rows": drive.spare_copies(q["id"][0])}, "/api/inside": lambda q: drive.inside(q["id"][0], q.get("path", [""])[0])})

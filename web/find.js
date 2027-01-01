@@ -91,7 +91,7 @@ function actionsFor(set, id) {
   return [pick, mac && ["Show in Finder", () => api("/api/reveal", {id})], !look && p?.connected && ["Sync now", () => api("/api/sync", {id: p.id})], !look && !p && i.category !== "rebuildable" && ["Move to drive, with options", () => askArchive(i)],
     !look && ["projects", "files"].includes(i.category) && ["Compress", () => askCompress(i)], !look && !p && old?.connected && ["Delete the copy on " + old.drive, () => askForget([old])],
     !look && i.category !== "rebuildable" && [i.two ? "Stop keeping two copies" : "Keep two copies", () => keepTwo(id, i.name, !i.two)], !look && i.kind === "Folders" && !p && ["Merge into another folder", () => { remember({mergeFrom: i.where}); go("merge"); }],
-    !look && !p && (i.canTrash || i.archived) && ["Move to Trash", () => { sel.clear(); rsel.clear(); sel.add(id); drawMac(); askTrash(); }]];
+    !look && !p && (i.canTrash || i.archived) && (i.category === "apps" ? ["Uninstall", () => askUninstall([i])] : ["Move to Trash", () => askTrash([i])])];
 }
 let menuFrom = null;
 function openMenu(r, x, y) {

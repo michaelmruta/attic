@@ -22,6 +22,10 @@ To work on the interface in a browser: `python3 engine/server.py` and open the a
 
 If any step fails, the original stays where it was. Attic never deletes your files permanently and never empties the Trash. Restoring checks every file again and never overwrites: if something is already there, the restored copy is named "Restored ...".
 
+## Uninstalling apps
+
+In **My stuff > Apps**, press **Uninstall** on an app. Attic shows the settings, caches and data it keeps in your Library, and you choose what goes with it. Everything moves to the Trash and can be undone. Files that another installed app also uses are left out, anything holding your own documents starts unticked, and parts that need an administrator are listed but left alone.
+
 ## Deleted files
 
 **Home > Deleted files** lists everything Attic took off your Mac or a drive: when, where it was, its size, and where it is now (in the Trash, on a drive, or gone for good). You can search it, put things back, and save it as CSV. Files you delete in Finder are not listed.

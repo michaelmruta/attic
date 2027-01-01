@@ -215,7 +215,7 @@ dialog label.pick{align-items:center}dialog label.pick>span{width:70px}
 @media(max-width:820px){#chart{grid-template-columns:minmax(0,1fr)}.hbar{grid-template-columns:minmax(0,1fr) 70px}.hbar i{grid-row:2;grid-column:1/-1}}
 
 /* Local / External */
-.row.acts{grid-template-columns:16px minmax(0,1fr) auto 226px}.row.away{cursor:default}
+.row.acts{grid-template-columns:16px minmax(0,1fr) auto 308px}.row.away{cursor:default}
 .do{display:flex;gap:6px;justify-content:flex-end;align-items:flex-start}.place{display:grid;gap:3px;justify-items:end}.place small,.row .place small{color:var(--ink2);font-size:12px}
 .sides{display:inline-flex;padding:2px;background:var(--tray);border-radius:8px}.sides button{border:0;background:none;padding:3px 9px;font-size:12.5px;border-radius:6px;color:var(--ink2)}
 .sides button[aria-checked=true]{background:#c2491d;color:#fff;font-weight:650}
@@ -342,3 +342,7 @@ body.dragging,body.dragging *{cursor:grabbing!important;user-select:none;-webkit
 #gone{overflow:auto}.gone-tools{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px}.gone-tools input{width:220px}.pills{display:flex;gap:4px;flex-wrap:wrap}.pills button{padding:4px 10px;font-size:13px}.pills button[aria-pressed=true]{background:var(--solid);color:var(--on);border-color:transparent}
 #gone th button{padding:0;font-weight:600;color:inherit}#gone .when{width:110px;white-space:nowrap}#gone .now{width:230px}#gone .now .tag{margin-left:0;white-space:normal}#gone .now .mini{display:block;margin-top:5px}#gone details{font-size:13px;color:var(--ink2)}#gone summary{cursor:pointer;overflow-wrap:anywhere}#gone details ul{margin:4px 0;padding-left:18px;max-height:260px;overflow:auto}
 .now-trash{background:var(--note);color:var(--ink)}.now-drive{background:color-mix(in srgb,var(--apps) 20%,var(--sheet));color:var(--ink)}.now-gone{background:var(--redbg);color:var(--redink)}.now-back{background:var(--okbg);color:var(--okink)}
+/* Uninstall, and the button on each row */
+.toss{font-size:13px;padding:5px 10px;color:var(--ink2)}.toss:hover:not(:disabled){color:var(--redink);border-color:currentColor}
+dialog ul.left{max-height:300px}ul.left li{align-items:flex-start}ul.left li.app{position:sticky;top:0;background:var(--sheet)}ul.left label{display:flex;gap:8px;align-items:flex-start;min-width:0;margin:0;padding:0;border:0}ul.left label>span{min-width:0;overflow-wrap:anywhere}ul.left small{display:block;color:var(--ink2);font-size:12px}ul.left small.alert{color:var(--redink)}
+.left-all{display:flex;gap:8px;align-items:center;margin-top:10px;font-weight:600}

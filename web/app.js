@@ -369,18 +369,18 @@ function row(i, busy) {
       i.why ? el("small", {}, i.why) : "", el("small", {}, [i.detail, i.category === "models" ? "" : i.where].filter(Boolean).join(", ")), pair ? pairNote(pair) : null),
     el("span", {class: "end n"}, size(i.size), el("small", {}, less ? `Frees ${size(i.frees)}` : when)),
     el("span", {class: "do"}, i.category !== "rebuildable" && !i.locked ? placeSwitch(i.id, i.name, "local", busy) : null,
-      i.locked ? null : more()));
+      i.locked ? null : binButton(i, pair), i.locked ? null : more()));
 }
 
 function drawFoot() {
   const c = chosen(), a = archive.filter(x => rsel.has(x.id)), busy = !!active(), ready = a.length && a.every(x => x.connected && !x.missing);
   const canBin = c.length && c.every(i => i.canTrash || i.archived), onlyBin = c.length && c.every(i => i.category === "rebuildable");
-  const one = state.device?.look;
+  const one = state.device?.look, allApps = c.length && c.every(i => i.category === "apps");
   put("mac-foot", c.length || a.length ? [
     el("span", {class: "sum"}, el("b", {}, `${count(c.length + a.length, "item")}, ${size(sum(c, i => i.size) + sum(a, x => x.stored))}`), " ", el("button", {class: "quiet", onclick: () => { sel.clear(); rsel.clear(); important = false; drawMac(); }}, "Clear")),
     a.length ? el("button", {disabled: !a.every(x => x.connected) || busy || one, onclick: () => askForget(a)}, c.length ? `Delete ${count(a.length, "copy", "copies")}` : "Delete from drive") : null,
     a.length ? el("button", {class: c.length ? "" : "primary", disabled: !ready || busy || one, onclick: () => restore(a)}, c.length ? `Bring back ${a.length}` : "Bring back to this Mac") : null,
-    c.length ? el("button", {disabled: !canBin || busy || one, class: onlyBin ? "primary" : "", title: canBin ? null : "Projects and files need a copy on a drive before they can go to the Trash", onclick: askTrash}, "Move to Trash") : null,
+    c.length ? el("button", {disabled: !canBin || busy || one, class: onlyBin ? "primary" : "", title: canBin ? null : "Projects and files need a copy on a drive before they can go to the Trash", onclick: () => allApps ? askUninstall(c) : askTrash()}, allApps ? "Uninstall" : "Move to Trash") : null,
     c.length && !onlyBin ? el("button", {class: "primary", disabled: busy || one, onclick: askArchive}, "Move to drive") : null,
   ] : [
     el("span", {class: "sum"}, "Flip a switch to move one item, or tick several."),
@@ -615,8 +615,43 @@ function askClear(body, extra) {
     el("div", {class: "end-row"}, closeBtn(), el("button", {class: "primary", onclick: attempt(async () => { $("dlg").close(); await api("/api/clear", body); packing = true; })}, `Remove ${size(extra)}`)));
 }
 
-function askTrash() {
-  const c = chosen(), n = count(c.length, "item"), lone = c.filter(i => !i.archived && i.category !== "rebuildable").length;
+/** The button on each row. Projects and files only get it once there is a copy on a drive. */
+function binButton(i, pair) {
+  if (pair || state.device?.look || !(i.canTrash || i.archived)) return null;
+  const app = i.category === "apps";
+  return el("button", {class: "toss", disabled: !!active(), "aria-label": `${app ? "Uninstall" : "Move to Trash:"} ${i.name}`, onclick: () => app ? askUninstall([i]) : askTrash([i])}, app ? "Uninstall" : "Trash");
+}
+
+const askUninstall = attempt(async c => {
+  dialog(el("h2", {}, `Uninstall ${c.length === 1 ? c[0].name : count(c.length, "app")}`), el("p", {}, "Looking for the files it keeps in your Library\u2026"), el("div", {class: "end-row"}, closeBtn()));
+  const waiting = $("dlg").firstChild, {apps} = await api("/api/uninstall?ids=" + c.map(i => i.id).join(","));
+  if (!$("dlg").open || $("dlg").firstChild !== waiting) return;  // closed meanwhile
+  const off = new Set(apps.flatMap(a => a.files.filter(f => f.documents).map(f => f.path))), every = apps.flatMap(a => a.files), run = apps.filter(a => a.running);
+  const total = () => sum(apps, a => a.size) + sum(every.filter(f => !off.has(f.path)), f => f.size);
+  const line = el("p", {}), all = el("input", {type: "checkbox", onchange: e => { every.forEach(f => e.target.checked ? off.delete(f.path) : off.add(f.path)); draw(); }}), list = el("ul", {class: "left"});
+  const draw = () => {
+    all.checked = !off.size; all.indeterminate = off.size > 0 && off.size < every.length;
+    line.textContent = `Everything ticked goes to the Trash, ${size(total())} in all. You can undo it until you empty the Trash.`;
+    list.replaceChildren(...apps.flatMap(a => [el("li", {class: "app"}, el("b", {}, a.name), el("span", {class: "n"}, size(a.size))),
+      ...a.files.map(f => el("li", {}, el("label", {}, el("input", {type: "checkbox", checked: !off.has(f.path), onchange: e => { e.target.checked ? off.delete(f.path) : off.add(f.path); draw(); }}),
+        el("span", {}, f.kind, el("small", {}, f.where), f.documents ? el("small", {class: "alert"}, "Has documents in it, so it stays unless you tick it") : null)), el("span", {class: "n"}, size(f.size))))]));
+  };
+  draw();
+  const own = apps.filter(a => a.own), system = apps.flatMap(a => a.system);
+  dialog(el("h2", {}, `Uninstall ${c.length === 1 ? c[0].name : count(c.length, "app")}`), line,
+    run.length ? el("p", {class: "warn"}, `${run.map(a => a.name).join(", ")} ${run.length === 1 ? "is" : "are"} running. Quit ${run.length === 1 ? "it" : "them"} first.`) : null,
+    own.map(a => el("p", {class: "warn"}, `${a.name} comes with its own uninstaller, \u201c${a.own}\u201d. Use that instead if you can, because it also removes parts outside the Library.`)),
+    every.length ? el("label", {class: "left-all"}, all, "Also remove settings, caches and data") : el("p", {}, "Nothing of it was found in your Library."), list,
+    system.length ? el("p", {class: "note"}, `These need an administrator, so Attic leaves them: ${system.join(", ")}`) : null,
+    el("div", {class: "end-row"}, closeBtn(), el("button", {class: "primary", disabled: run.length > 0, onclick: attempt(async () => {
+      $("dlg").close();
+      await api("/api/uninstall", {ids: c.map(i => i.id), files: every.filter(f => !off.has(f.path)).map(f => f.path)});
+      c.forEach(i => sel.delete(i.id)); drawMac();
+    })}, "Uninstall")));
+});
+
+function askTrash(only) {
+  const c = Array.isArray(only) ? only : chosen(), n = count(c.length, "item"), lone = c.filter(i => !i.archived && i.category !== "rebuildable").length;
   dialog(el("h2", {}, `Move ${n} to the Trash`),
     el("p", {}, `Frees about ${size(freed(c))} once you empty the Trash. Until then you can put things back.`),
     lone ? el("p", {class: "warn"}, `${count(lone, "of these has", "of these have")} no copy on a drive. You would need to download or install again.`) : null,
@@ -624,7 +659,7 @@ function askTrash() {
     el("div", {class: "end-row"}, closeBtn(), el("button", {class: "primary", onclick: attempt(async () => {
       $("dlg").close();
       await api("/api/trash", {ids: c.map(i => i.id)});
-      sel.clear(); drawMac();
+      c.forEach(i => sel.delete(i.id)); drawMac();
     })}, "Move to Trash")));
 }
 
@@ -645,7 +680,7 @@ const restore = attempt(async c => { await api("/api/restore", {ids: c.map(a => 
 
 /* ---------- running work ---------- */
 const active = () => state?.jobs.find(j => j.state !== "done" && j.kind !== "plan" && !j.quiet);
-const DONE = {archive: "Moved to the drive", clean: "Cleaned up", verify: "Checked and fine", transfer: "Put on the other drive", retire: "Moved to the other drive", free: "Moved to the drive's Trash", adopt: "Added to the list", takeout: "Taken out", merge: "Merged", auto: "Organised", sync: "Synced", restore: "Brought back", trash: "Moved to the Trash", forget: "Deleted from the drive", sort: "Photos sorted", unsort: "Photos put back", dupes: "Duplicates moved to the Trash", sims: "Simulators removed", home: "Moved to the Trash", pack: "Packed", clear: "Rebuildable folders moved to the Trash"};
+const DONE = {archive: "Moved to the drive", uninstall: "Uninstalled", clean: "Cleaned up", verify: "Checked and fine", transfer: "Put on the other drive", retire: "Moved to the other drive", free: "Moved to the drive's Trash", adopt: "Added to the list", takeout: "Taken out", merge: "Merged", auto: "Organised", sync: "Synced", restore: "Brought back", trash: "Moved to the Trash", forget: "Deleted from the drive", sort: "Photos sorted", unsort: "Photos put back", dupes: "Duplicates moved to the Trash", sims: "Simulators removed", home: "Moved to the Trash", pack: "Packed", clear: "Rebuildable folders moved to the Trash"};
 
 function drawJob() {
   const ended = [...state.jobs].reverse().filter(x => x.state === "done" && x.kind !== "plan" && !x.quiet && !dismissed.has(x.id));
